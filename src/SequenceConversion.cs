@@ -13,6 +13,29 @@ namespace TelemetryMonitor
     {public string sheet,before,after,status,reason,keywordBefore,keywordAfter,markBefore,markAfter;public int row;public bool warning;}
     public sealed partial class Monitor
     {
+        private static readonly Regex SequenceConditionIdentifiers = new Regex(
+            @"//[^\r\n]*|0[xX][0-9A-Fa-f]+(?:\.[0-9A-Fa-f]+)?|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|(?<name>[\p{L}_][\p{L}\p{Nd}_.]*)",
+            RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> SequenceConditionKeywords = new HashSet<string>(
+            new[] { "AND", "OR", "NOT", "与", "或", "非", "true", "false" }, StringComparer.OrdinalIgnoreCase);
+
+        private static bool UsesOtherJudgmentParameter(string condition)
+        {
+            if (String.IsNullOrWhiteSpace(condition)) return false;
+            foreach (Match token in SequenceConditionIdentifiers.Matches(condition))
+            {
+                if (!token.Groups["name"].Success || SequenceConditionKeywords.Contains(token.Value)) continue;
+                int next = token.Index + token.Length;
+                while (next < condition.Length && Char.IsWhiteSpace(condition[next])) next++;
+                string[] parts = token.Value.Split('.');
+                if (parts.Length == 1 && next < condition.Length && condition[next] == '(') continue;
+                string code = parts[parts.Length - 1];
+                if (parts.Length > 1 && code.Equals("value", StringComparison.OrdinalIgnoreCase)) code = parts[parts.Length - 2];
+                if (!code.StartsWith("CCYK", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
         internal List<SequenceConversionEntry> ConvertSequenceCommands(IEnumerable<SequenceDefinition> definitions)
         {
             lock(Gate)
@@ -34,8 +57,8 @@ namespace TelemetryMonitor
                 var report=new List<SequenceConversionEntry>();
                 foreach(var definition in definitions)foreach(var row in definition.Rows)
                 {
-                    if(String.Equals((row.Keyword??"").Trim(),"CALL",StringComparison.OrdinalIgnoreCase))continue;
-                    var misplaced=new[]{"Keyword","Command","Condition","Expected","Timeout"}.Where(field=>String.Equals(((string)typeof(SequenceRow).GetField(field).GetValue(row)??"").Trim(),"T0",StringComparison.OrdinalIgnoreCase)).ToArray();
+                    bool call = String.Equals((row.Keyword ?? "").Trim(), "CALL", StringComparison.OrdinalIgnoreCase);
+                    var misplaced=(call ? new string[0] : new[]{"Keyword","Command","Condition","Expected","Timeout"}).Where(field=>String.Equals(((string)typeof(SequenceRow).GetField(field).GetValue(row)??"").Trim(),"T0",StringComparison.OrdinalIgnoreCase)).ToArray();
                     if(misplaced.Length>0)
                     {
                         string previousMark=row.Mark??"",previousKeyword=row.Keyword;
@@ -55,6 +78,22 @@ namespace TelemetryMonitor
                     bool control=new[]{"PAR","CHANGE","HOLD"}.Contains(keyword);
                     bool parameter=Regex.IsMatch(before,@"^(TM|TME|TMB|this)\.",RegexOptions.IgnoreCase)
                         || (before.Length==0&&!String.IsNullOrWhiteSpace(row.Condition));
+                    bool removeCondition = UsesOtherJudgmentParameter(row.Condition);
+                    if (removeCondition)
+                    {
+                        row.Condition = "";
+                        if (row.CellErrors != null) row.CellErrors.Remove("Condition");
+                        if (keyword == "HOLD" || (parameter && !pause && !control && !call)) row.Keyword = "TEXT";
+                        if (row.CellErrors != null && row.Keyword != keywordBefore) row.CellErrors.Remove("Keyword");
+                        report.Add(new SequenceConversionEntry
+                        {
+                            sheet=definition.Sheet,row=row.Row,before=before,after=row.Command,keywordBefore=keywordBefore,
+                            keywordAfter=row.Keyword,status="已清空判读要求",reason="判据含非 CCYK 开头的参数",
+                        });
+                        // A removed parameter-only step must not gain a command inferred from its description.
+                        if (keyword == "HOLD" || (parameter && !pause) || call) continue;
+                    }
+                    if (call) continue;
                     var commandCandidates=parameter?new List<string>():match(before);
                     var descriptionCandidates=match(row.Description??"")
                         .Where(code=>Regex.IsMatch(code,@"^(BC[0-9]+|YKE[0-9]+|PSS[0-9]+|ZK[0-9]+)$",RegexOptions.IgnoreCase)).ToList();

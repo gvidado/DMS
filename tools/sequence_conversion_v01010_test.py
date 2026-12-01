@@ -64,7 +64,7 @@ def main():
                 ['PLUSE','暂停','UTC.YBC0001'],
                 ['PLUSE','说明BC2133'],
                 ['PLUSE','说明BC2133','UNKNOWN'],
-                ['PAR','并行开始'],['HOLD','保持','','TME.A0.value>0'],['CHANGE','并行结束'],
+                ['PAR','并行开始'],['HOLD','保持','','TME.CCYK00001.value>0'],['CHANGE','并行结束'],
                 ['','纯参数判读','','TME.A0.value>0'],
                 ['TEXT','参数列内容','TME.A0.value'],
                 ['CALL','调用','XLP9999'],
@@ -81,7 +81,7 @@ def main():
             check(out[5]['Keyword']=='PLUSE' and out[5]['Command']=='BC0001','PLUSE keyword remains while its command normalizes')
             check(out[6]['Keyword']=='PLUSE' and out[6]['Command']=='' and out[7]['Keyword']=='PLUSE' and out[7]['Command']=='UNKNOWN','PLUSE is preserved and its command is not inferred from description')
             check([out[i]['Keyword'] for i in [8,9,10,13]]==['PAR','HOLD','CHANGE','CALL'],'parallel controls and CALL are never converted into TEXT')
-            check(out[11]['Keyword']=='' and out[12]['Keyword']=='TEXT' and out[12]['Command']=='TME.A0.value','pure parameter rows retain their original judgment role and keyword')
+            check(out[11]['Keyword']=='TEXT' and out[11]['Condition']=='' and out[12]['Keyword']=='TEXT' and out[12]['Command']=='TME.A0.value','non-CCYK judgment becomes TEXT and existing parameter annotations are preserved')
             check(out[14]['Keyword']=='TEXT' and out[14]['Command']=='' and any(r['row']==16 and r['warning'] for r in converted['conversion']),'multiple candidate commands are reported without an arbitrary choice')
             check(out[15]['Keyword']=='TEXT' and out[17]['Keyword']=='TEXT','names and longer unmatched identifiers do not qualify as library codes')
             check(out[16]['Mark']=='T0' and out[16]['Keyword']=='TEXT','misplaced T0 still moves into the mark column')

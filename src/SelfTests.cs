@@ -127,7 +127,10 @@ namespace TelemetryMonitor
                 Check(PacketCodec.Resolve(data,null,new[]{definition,bDefinition}).Definition.Id=="test" && PacketCodec.Resolve(bData,null,new[]{definition,bDefinition}).Definition.Id=="test-b","outer source separates identical inner SPP routing fields");
                 Check(PacketCodec.Parse(bData,bDefinition).ChecksumVerified,"six-byte source envelope is excluded from SPP Fletcher checksum");
                 bData[5]--;Reject(delegate{PacketCodec.Parse(bData,bDefinition);},"outer length uses field plus one independently of SPP length");
-                Check(TelemetryReferences.NamespaceFor(0x0202)=="TMB" && TelemetryReferences.NamespaceFor(0x0422)=="TMB" && TelemetryReferences.NamespaceFor(0x0802)=="TME","source namespace classification");
+                foreach (int source in new[] { 0x0202, 0x0422, 0x1202, 0x1422 })
+                    Check(TelemetryReferences.NamespaceFor(source) == "TMB", "TMB outer source 0x" + source.ToString("X4"));
+                Check(TelemetryReferences.NamespaceFor(0x0802) == "TME" && TelemetryReferences.NamespaceFor(0x1222) == "TME", "other outer sources remain TME");
+                Check(TelemetryReferences.NamespaceFor(-1) == "", "unset outer source has no telemetry namespace");
                 Check(new Parameter{Code="a1",TelemetryNamespace="TMB"}.ValueReference=="TMB.a1.value","source-qualified references preserve Excel code case");
                 definition.SourceAddress = 4101; Reject(delegate { PacketCodec.Parse(data, definition); }, "source address mismatch rejects a packet"); definition.SourceAddress = 4100;
                 foreach (int i in new[] { 12, 15, 16, 17, 20, 21 }) data[i] = (byte)(0xE0 + i - 12); Sum(data);

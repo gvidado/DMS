@@ -87,9 +87,9 @@ def run_checks(client,root,output,check,password,browser=False):
           "new eleven-column sheets retain command priority and description fallback rules")
     check(by_row[6]["Command"]=="NOT_IN_LIBRARY" and by_row[6]["Keyword"]=="TEXT",
           "library codes in E/I/J/K cannot rescue an unknown command")
-    check(by_row[4]["Condition"]=="TME.A0.value>0" and by_row[4]["Keyword"]==""
+    check(by_row[4]["Condition"]=="" and by_row[4]["Keyword"]=="TEXT"
           and by_row[7]["Keyword"]=="PLUSE" and by_row[7]["Command"]=="K001",
-          "D parameter judgment and PLUSE commands preserve their current meanings")
+          "D non-CCYK judgment becomes TEXT and PLUSE retains its command")
     check(any(record["row"]==9 and "第9行YKE/YKM指令未入库" in record["reason"] for record in converted["conversion"]),
           "missing injection diagnostics use original row numbers even after ignored rows are removed")
     old=converted["definitions"][1]["definition"]["Rows"][0]
