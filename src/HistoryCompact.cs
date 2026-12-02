@@ -313,7 +313,7 @@ namespace TelemetryMonitor
         }
 
         internal IEnumerable<CompactHistoryHit> Scan(string path,int root,HistoryQuery query,CompactHistoryCursor cursor,
-            IDictionary<string,HistoryWideColumn> columns,bool includeColumns)
+            IDictionary<string,HistoryWideColumn> columns,bool includeColumns,bool unlimited=false,Action check=null)
         {
             if(!File.Exists(path))yield break;
             using(var database=new HistorySqlite(path,false))
@@ -349,8 +349,9 @@ namespace TelemetryMonitor
                     statement.Set(1,Math.Max(lower,cursor.Ticks));statement.Set(2,upper);statement.Set(3,cursor.Ticks);
                     if(root==cursor.Root)statement.Set(4,cursor.Id);
                     int count=0;
-                    while(count<=query.Size&&statement.Read())
+                    while((unlimited||count<=query.Size)&&statement.Read())
                     {
+                        if(check!=null)check();
                         if(!Includes(query.Selection("source"),statement.Text(2)))continue;
                         Dictionary<string,object> row;
                         if(parameters)

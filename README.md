@@ -2,9 +2,9 @@
 
 面向分系统测试与半实物仿真的离线数据接收、遥测解码、自动判读和序列任务系统。
 
-**当前版本：V1.0.2** · Windows 10 · 浏览器内网访问 · 本机轻量历史库
+**当前版本：V1.0.3** · Windows 10 · 浏览器内网访问 · 本机轻量历史库
 
-[下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v1.0.2/DMS-v0.10.26-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
+[下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v1.0.3/DMS-v0.10.26-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
 
 ## 系统解决什么问题
 
@@ -20,7 +20,7 @@
 | 数据显示 | 多画面实时参数、独立SPP原包监视、判读显示、接收统计、发送监视、判读存档 |
 | 系统配置 | UDP与组播、遥测Excel导入、SPP配置、参数映射、常态化规则、共享变量、TC绑定 |
 | 本地检验 | PCAPNG文件检验、异常原包导出、1至5倍速演示、本机真实UDP回放 |
-| 历史查询 | 本机参数、完整 SPP 和已监视指令三个独立查询，支持 Excel 和 CSV 导出 |
+| 历史查询 | 本机参数、完整 SPP 和已监视指令三个独立查询，支持参数曲线及 Excel、CSV 导出 |
 | 指令控制 | BC/PSS/KC/YKE/YKM/ZK指令库、Excel/BIN/XML/CSV导入、发送预览、UDP发送、自由布局指令面板 |
 | 序列任务 | Excel导入与转换、逐行修正、序列执行与判读、多任务独立运行、超时诊断、结果导出 |
 | 账号管理 | 管理员与用户、个人参数画面及指令面板配置 |
@@ -76,8 +76,8 @@ EndResultRegion
 
 | 文件 | 用途 |
 | --- | --- |
-| `DMS-v1.0.2-windows-offline.zip` | 新部署，内含空配置和默认监听设置 |
-| `DMS-v1.0.2-windows-upgrade.zip` | 更新现有部署，保留现场config、data和logs |
+| `DMS-v1.0.3-windows-offline.zip` | 新部署，内含空配置和默认监听设置 |
+| `DMS-v1.0.3-windows-upgrade.zip` | 更新现有部署，保留现场config、data和logs |
 | `DMS-v0.10.26-user-manual.docx` | 完整使用说明，适用V0.10.26；后续变化见对应版本说明 |
 | `SHA256SUMS.txt` | 发布附件的SHA-256校验值 |
 
@@ -88,7 +88,7 @@ EndResultRegion
 
 干净包默认组播 `224.10.2.24`、UDP目的端口 `30008`、来源白名单 `192.168.1.111` 至 `.113`。遥测、SPP、规则、指令库和序列均为空，无预置账号和试验数据。
 
-程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。新历史使用 Windows 自带的 SQLite，已有 PostgreSQL 库可通过独立入口查询。部署与启用步骤见[版本说明](说明/V1.0.2更新说明.md)。
+程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。新历史使用 Windows 自带的 SQLite，已有 PostgreSQL 库可通过独立入口查询。部署与启用步骤见[版本说明](说明/V1.0.3更新说明.md)。
 
 升级前停止旧程序，将升级包覆盖到原目录，保留 `config`、`data` 和 `logs`，重新启动并按 `Ctrl+F5` 刷新网页。
 

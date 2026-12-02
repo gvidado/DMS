@@ -24,6 +24,7 @@ window.HistoryUI=(()=>{
           <button id="history-search" class="button primary" type="submit">查询</button>
           <button id="history-reset" class="button" type="button">重置筛选</button>
           <button id="history-options-refresh" class="button" type="button">刷新选项</button>
+          <button id="history-curve-open" class="button" type="button">绘制曲线</button>
           <button id="history-export" class="button" type="button">导出参数历史Excel</button>
           <span id="history-query-summary" class="muted small-text"></span>
         </div>
@@ -85,7 +86,7 @@ window.HistoryUI=(()=>{
     RAW_INVALID:'原包校验异常',NPCAP_CAPTURE:'监视到发送',PCAP_IMPORT_CAPTURE:'抓包文件',LOCAL_SEND_RESULT:'本系统发令',OBSERVED:'监视到发送'};
 
   let type='wide',settings=null,page=1,cursor='',next='',previous=[],generation=0,optionsGeneration=0,lastOptions=-1;
-  let loading=false,exporting=false,configBusy=false,statusBusy=false,timeEdited=false,controller=null,utcAt=Date.now(),clockAt=performance.now();
+  let curveOptions={},loading=false,exporting=false,configBusy=false,statusBusy=false,timeEdited=false,controller=null,utcAt=Date.now(),clockAt=performance.now();
   function updateClock(info){
     const now=Date.parse(info.serverNowUtc||'');if(Number.isFinite(now)){utcAt=now;clockAt=performance.now();}
   }
@@ -132,7 +133,7 @@ window.HistoryUI=(()=>{
     try{
       const data=await api('history/options'+(isLegacy?'?legacy=true':''));
       if(expected!==optionsGeneration)return;
-      updateClock(data);chooser.update(data);lastOptions=data.definitionGeneration;
+      updateClock(data);chooser.update(data);curveOptions=data;lastOptions=data.definitionGeneration;
       if(!timeEdited&&!allTime()){h('history-start').value=inputTime(now()-3600000);h('history-end').value=inputTime(now());}
     }catch(error){if(expected===optionsGeneration)h('history-query-error').textContent=error.message;}
     finally{if(expected===optionsGeneration)h('history-options-refresh').disabled=false;}
@@ -263,6 +264,10 @@ window.HistoryUI=(()=>{
   for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();});
   h('history-prev').addEventListener('click',()=>{cursor=previous.pop()||'';page--;search();});
   h('history-next').addEventListener('click',()=>{previous.push(cursor);cursor=next;page++;search();});
+  h('history-curve-open').addEventListener('click',()=>window.HistoryCurveUI.open({
+    parameters:curveOptions.parameters||[],sources:curveOptions.sources||[],legacy:legacy(),
+    start:h('history-start').value,end:h('history-end').value,selected:chooser.values().parameter
+  }));
   h('history-export').addEventListener('click',exportRows);
   h('history-detail-close').addEventListener('click',()=>detail.close());
   async function load(){
@@ -271,7 +276,7 @@ window.HistoryUI=(()=>{
   }
   function reset(){
     optionsGeneration++;settings=null;h('history-legacy').checked=false;h('history-db-password').value='';
-    chooser.update({});detail.close();resetFilters();controls();
+    chooser.update({});curveOptions={};window.HistoryCurveUI.close();detail.close();resetFilters();controls();
   }
   setInterval(()=>{if(app.user&&['history','history-config'].includes(app.view))status();},2500);
   controls();return{load,reset};

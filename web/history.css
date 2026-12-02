@@ -14,3 +14,13 @@
 @media(max-width:700px){.history-query-time{grid-template-columns:1fr}.history-filter-dialog .catalog-options{grid-template-columns:1fr}.history-filter-dialog .selector-toolbar{padding:12px}.history-filter-dialog .selector-actions{width:100%;justify-content:flex-end}.history-filter-dialog select{max-width:none;flex:1}}
 
 .history-all-time{display:flex;align-items:center;gap:8px;margin:8px 0 14px}.history-all-time input{width:auto;flex:0 0 auto}
+
+.history-curve-dialog{width:min(1120px,95vw);max-height:92vh}
+.history-curve-content{max-height:calc(92vh - 66px);overflow:auto}
+.history-curve-inputs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.history-curve-inputs label{min-width:0}
+.history-curve-plot{position:relative;height:clamp(290px,47vh,520px);border:1px solid #d8e5ee;border-radius:9px;background:#fafdff}
+.history-curve-plot canvas{display:block;width:100%;height:100%}
+.history-curve-tip{position:absolute;z-index:2;pointer-events:none;background:#16384d;color:white;border-radius:6px;padding:8px 11px;font-size:11px;white-space:pre;box-shadow:0 4px 14px #0d293540}
+@media(max-width:760px){.history-curve-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.history-curve-inputs{grid-template-columns:1fr}.history-curve-content{padding:14px}}

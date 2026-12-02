@@ -39,8 +39,10 @@ namespace TelemetryMonitor
         private static string HistoryQueryValue(Dictionary<string,object> body,string key)
         {object value;if(!body.TryGetValue(key,out value)||value==null)return "";return value is string?(string)value:value is System.Collections.IEnumerable?HistoryJson.Encode(value):Convert.ToString(value,CultureInfo.InvariantCulture);}
         private HistoryQuery ReadHistoryBody(HttpListenerRequest request)
+        {return ReadHistoryBody(Body(request,4*1024*1024));}
+        private HistoryQuery ReadHistoryBody(Dictionary<string,object> body)
         {
-            var body=Body(request,4*1024*1024);int size;Int32.TryParse(HistoryQueryValue(body,"size"),out size);
+            int size;Int32.TryParse(HistoryQueryValue(body,"size"),out size);
             return new HistoryQuery{Type=HistoryQueryValue(body,"type")==""?"wide":HistoryQueryValue(body,"type"),Legacy=HistoryTrue(HistoryQueryValue(body,"legacy")),AllTime=HistoryTrue(HistoryQueryValue(body,"allTime")),Start=HistoryQueryValue(body,"start"),End=HistoryQueryValue(body,"end"),Experiment=HistoryQueryValue(body,"experiment"),Source=HistoryQueryValue(body,"source"),Destination=HistoryQueryValue(body,"destination"),Direction=HistoryQueryValue(body,"direction"),Namespace=HistoryQueryValue(body,"namespace"),Parameter=HistoryQueryValue(body,"parameter"),Packet=HistoryQueryValue(body,"packet"),Command=HistoryQueryValue(body,"command"),Status=HistoryQueryValue(body,"status"),Session=HistoryQueryValue(body,"session"),TimeBasis=HistoryQueryValue(body,"timeBasis"),Quality=HistoryQueryValue(body,"quality"),Cursor=HistoryQueryValue(body,"cursor"),Size=size>0?size:100};
         }
         private object PrepareHistoryExport(HttpListenerRequest request,Session session)
@@ -67,6 +69,17 @@ namespace TelemetryMonitor
             if(historyStorage==null)throw new InvalidOperationException(historyStartupError);
             if(path=="/api/history/status"&&method=="GET"){Json(ctx.Response,historyStorage.Status(),200);return true;}
             if(path=="/api/history/query"&&(method=="GET"||method=="POST")){Json(ctx.Response,historyStorage.ReadHistory(method=="POST"?ReadHistoryBody(ctx.Request):ReadHistoryQuery(ctx.Request)),200);return true;}
+            if(path=="/api/history/curve"&&method=="POST")
+            {
+                var body=Body(ctx.Request,32768);
+                string rawTolerance=HistoryQueryValue(body,"toleranceMs");
+                int tolerance=80;
+                if(rawTolerance.Length>0&&!Int32.TryParse(rawTolerance,NumberStyles.None,CultureInfo.InvariantCulture,out tolerance))
+                    throw new ArgumentException("允许时间差请填写整数毫秒");
+                var result=historyStorage.ReadHistoryCurve(ReadHistoryBody(body),Text(body,"x").Trim(),Text(body,"y").Trim(),
+                    Text(body,"xSource").Trim(),Text(body,"ySource").Trim(),tolerance);
+                Json(ctx.Response,result,200);return true;
+            }
             if(path=="/api/history/options"&&method=="GET"){Json(ctx.Response,historyStorage.ReadHistoryOptions(Query(ctx.Request,"refresh")=="true",HistoryTrue(Query(ctx.Request,"legacy"))),200);return true;}
             if(path=="/api/history/export-ticket"&&method=="POST"){Json(ctx.Response,PrepareHistoryExport(ctx.Request,session),200);return true;}
             if(path=="/api/history/detail"&&method=="GET"){Json(ctx.Response,historyStorage.ReadHistoryDetail(Query(ctx.Request,"id")),200);return true;}
