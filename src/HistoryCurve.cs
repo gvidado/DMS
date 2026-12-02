@@ -132,28 +132,8 @@ namespace TelemetryMonitor
 
         private IEnumerable<Dictionary<string,object>> CompactCurveRows(HistoryQuery query,Action check)
         {
-            var roots=HistoryRoots();
-            var readers=new List<IEnumerator<CompactHistoryHit>>();
-            try
-            {
-                for(int i=0;i<roots.Length;i++)
-                {
-                    var reader=compactHistory.Scan(Path.Combine(roots[i],CompactHistoryStore.Filename),i,query,
-                        new CompactHistoryCursor{Root=-1},null,false,unlimited:true,check:check).GetEnumerator();
-                    readers.Add(reader);
-                }
-                var active=readers.Where(reader=>reader.MoveNext()).ToList();
-                while(active.Count>0)
-                {
-                    int first=0;
-                    for(int i=1;i<active.Count;i++)
-                        if(active[i].Current.Ticks<active[first].Current.Ticks)first=i;
-                    var next=active[first];
-                    yield return next.Current.Row;
-                    if(!next.MoveNext())active.RemoveAt(first);
-                }
-            }
-            finally{foreach(var reader in readers)reader.Dispose();}
+            foreach(var hit in compactHistory.Scan(root,ActiveHistorySettings,query,new CompactHistoryCursor(),null,false,unlimited:true,check:check))
+                yield return hit.Row;
         }
 
         private IEnumerable<Dictionary<string,object>> LegacyCurveRows(HistoryQuery query)

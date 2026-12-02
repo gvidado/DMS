@@ -41,7 +41,7 @@ def main():
         check(history['ArchiveEnabled'] is False and history['DatabaseEnabled'] is False
               and not history['EncryptedPassword'] and not history['ArchiveDirectory'],
               'clean package starts with history collection disabled and has no connection credentials')
-        check(all((root/name).is_file() for name in ('database/initialize-history.sql','database/history-schema-v1.sql',
+        check(all((root/name).is_file() for name in ('database/initialize-history.sql','database/history-schema-compact.sql',
               'native/postgresql/libpq.dll','tools/初始化历史数据库.ps1')),
               'clean package includes the history database client, initialization SQL and setup tool')
         port=free_port();c=Client(port)

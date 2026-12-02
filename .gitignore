@@ -8,6 +8,7 @@
 /database/*
 !/database/initialize-history.sql
 !/database/history-schema-v1.sql
+!/database/history-schema-compact.sql
 /native/postgresql/
 *.bak
 *.tmp

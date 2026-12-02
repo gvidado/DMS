@@ -117,7 +117,7 @@ namespace TelemetryMonitor
             if(path=="/api/history/test"&&method=="POST")
             {
                 if(!auth.User(session).Admin){Json(ctx.Response,new{error="仅管理员可测试数据库连接"},403);return true;}var settings=historyStorage.Configuration;
-                Json(ctx.Response,historyStorage.TestLegacyConnection(settings),200);return true;
+                Json(ctx.Response,historyStorage.TestPostgresConnection(settings),200);return true;
             }
             throw new ArgumentException("历史查询接口不存在");
         }

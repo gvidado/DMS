@@ -2,7 +2,7 @@
 
 面向分系统测试与半实物仿真的离线数据接收、遥测解码、自动判读和序列任务系统。
 
-**当前版本：V{{VERSION}}** · Windows 10 · 浏览器内网访问 · 本机轻量历史库
+**当前版本：V{{VERSION}}** · Windows 10 · 浏览器内网访问 · 精简历史库
 
 [下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v{{VERSION}}/DMS-v{{MANUAL_VERSION}}-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
 
@@ -88,7 +88,7 @@ EndResultRegion
 
 干净包默认组播 `224.10.2.24`、UDP目的端口 `30008`、来源白名单 `192.168.1.111` 至 `.113`。遥测、SPP、规则、指令库和序列均为空，无预置账号和试验数据。
 
-程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。新历史使用 Windows 自带的 SQLite，已有 PostgreSQL 库可通过独立入口查询。部署与启用步骤见[版本说明](说明/V{{VERSION}}更新说明.md)。
+程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。精简历史使用 PostgreSQL，可复用原有数据库、账号和连接配置。部署与启用步骤见[版本说明](说明/V{{VERSION}}更新说明.md)。
 
 升级前停止旧程序，将升级包覆盖到原目录，保留 `config`、`data` 和 `logs`，重新启动并按 `Ctrl+F5` 刷新网页。
 
@@ -122,7 +122,7 @@ docs/            使用说明书和演示截图
 ## 当前边界
 
 - 软件本体完全离线运行；GitHub用于源码维护和版本分发。
-- V1.0.2 使用本机轻量历史库，按北京时间正序查询参数、SPP 和监视到的指令。判读结果使用文件存档。
+- V1.0.2 使用精简历史库，按北京时间正序查询参数、SPP 和监视到的指令。判读结果使用文件存档。
 - 本版为基于明确规则的判读系统。服务端保留DSH兼容接口；独立开发中的DSH/Agent插件不混入本次本体源码快照和正式安装包，待单独验证后再发布。
 - 原包及最近发送等暂存数据有数量和生命周期限制，不能代替永久全量抓包。
 - 模型推理不参与UDP实时接收和确定性判读时序。

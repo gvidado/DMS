@@ -9,24 +9,17 @@ namespace TelemetryMonitor
     {
         private readonly CompactHistoryStore compactHistory=new CompactHistoryStore();
 
-        private string[] HistoryRoots()
-        {lock(stateGate)return local.ArchiveRoots.ToArray();}
-
-        private object QueryCompact(HistoryQuery query,bool includeColumns)
+        private object QueryCompact(HistoryStorageConfiguration settings, HistoryQuery query, bool includeColumns)
         {
             var cursor=CompactHistoryCursor.Decode(query);
-            var roots=HistoryRoots();
             var columns=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
-            var hits=new List<CompactHistoryHit>();
-            for(int i=0;i<roots.Length;i++)
-                hits.AddRange(compactHistory.Scan(Path.Combine(roots[i],CompactHistoryStore.Filename),i,query,cursor,columns,includeColumns));
-            var ordered=hits.OrderBy(hit=>hit.Ticks).ThenBy(hit=>hit.Root).ThenBy(hit=>hit.Id).Take(query.Size+1).ToArray();
-            var page=ordered.Take(query.Size).ToArray();
+            var hits=compactHistory.Scan(root,settings,query,cursor,columns,includeColumns).ToArray();
+            var page=hits.Take(query.Size).ToArray();
             string next="";
-            if(ordered.Length>page.Length)
+            if(hits.Length>page.Length)
             {
                 var last=page[page.Length-1];
-                next=new CompactHistoryCursor{Ticks=last.Ticks,Root=last.Root,Id=last.Id}.Encode(query);
+                next=new CompactHistoryCursor{Ticks=last.Ticks,Id=last.Id}.Encode(query);
             }
             var result=HistoryTimeMetadata();
             result["type"]=query.Type;
@@ -44,7 +37,7 @@ namespace TelemetryMonitor
             if(!new[]{"wide","packets","commands"}.Contains(query.Type))
                 throw new ArgumentException("请选择参数历史、SPP包或指令历史");
             if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后重试");
-            try {return QueryCompact(query,true);}
+            try {return QueryCompact(ActiveHistorySettings,query,true);}
             finally{querySlots.Release();}
         }
 
@@ -52,34 +45,28 @@ namespace TelemetryMonitor
         {
             if(!identifier.Contains("/"))return HistoryDetail(identifier);
             if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后重试");
-            try{return compactHistory.Detail(HistoryRoots(),identifier);}
+            try{return compactHistory.Detail(root,ActiveHistorySettings,identifier);}
             finally{querySlots.Release();}
         }
 
         internal object ReadHistoryOptions(bool refresh,bool legacy)
         {
             if(legacy)return QueryHistoryOptions(refresh);
+            long generation=System.Threading.Interlocked.Read(ref historyDefinitionGeneration);
             var options=new Dictionary<string,Dictionary<string,CompactHistoryChoice>>(StringComparer.Ordinal);
-            foreach(string root in HistoryRoots())
-                compactHistory.Choices(Path.Combine(root,CompactHistoryStore.Filename),options);
+            compactHistory.Choices(root,ActiveHistorySettings,options);
             var result=HistoryTimeMetadata();
             foreach(var category in options)
                 result[category.Key]=category.Value.Values.OrderBy(choice=>choice.label,StringComparer.Ordinal).ToArray();
             result["enabled"]=true;
-            result["definitionGeneration"]=System.Threading.Interlocked.Read(ref historyDefinitionGeneration);
+            result["definitionGeneration"]=generation;
             return result;
         }
 
-        private void CompactPages(HistoryQuery query,Action<Dictionary<string,object>> consume)
+        private void CompactExportRows(HistoryStorageConfiguration settings, HistoryQuery query, Action<Dictionary<string,object>> consume)
         {
-            query.Size=500;
-            query.Cursor="";
-            do
-            {
-                var page=(Dictionary<string,object>)QueryCompact(query,false);
-                foreach(var row in (Dictionary<string,object>[])page["rows"])consume(row);
-                query.Cursor=(string)page["cursor"];
-            } while(query.Cursor.Length>0);
+            foreach(var hit in compactHistory.Scan(root,settings,query,new CompactHistoryCursor(),null,false,unlimited:true))
+                consume(hit.Row);
         }
 
         // Export is bounded by the time when the request was made, even with collection active.
@@ -102,7 +89,8 @@ namespace TelemetryMonitor
             if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后导出");
             try
             {
-                var first=(Dictionary<string,object>)QueryCompact(query,true);
+                var settings=ActiveHistorySettings;
+                var first=(Dictionary<string,object>)QueryCompact(settings,query,true);
                 var columns=(HistoryWideColumn[])first["columns"];
                 using(var workbook=new HistoryWorkbookWriter(output))
                 {
@@ -110,7 +98,7 @@ namespace TelemetryMonitor
                     for(int block=0;block<blocks;block++)
                     {
                         workbook.StartColumns(columns.Skip(block*HistoryWorkbookWriter.ParametersPerSheet).Take(HistoryWorkbookWriter.ParametersPerSheet).ToArray());
-                        CompactPages(query,workbook.Add);
+                        CompactExportRows(settings,query,workbook.Add);
                     }
                 }
             }
@@ -130,7 +118,7 @@ namespace TelemetryMonitor
                 string columns=query.Type=="packets"?"时间,来源IP,来源端口,目的IP,目的端口,SPP包,APID,帧计数,状态":
                     "时间,来源IP,来源端口,目的IP,目的端口,指令编号,指令名称,报文长度";
                 output.WriteLine(columns);
-                CompactPages(query,row=>output.WriteLine(String.Join(",",keys.Select(key=>
+                CompactExportRows(ActiveHistorySettings,query,row=>output.WriteLine(String.Join(",",keys.Select(key=>
                 {
                     object value=row[key];var array=value as string[];
                     return Monitor.CsvCell(array!=null?String.Join(" / ",array):Convert.ToString(value));

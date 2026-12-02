@@ -11,31 +11,31 @@ namespace TelemetryMonitor
     internal sealed class CompactHistoryCursor
     {
         internal long Ticks, Id;
-        internal int Root;
+
         internal string Encode(HistoryQuery query)
         {
             return Convert.ToBase64String(Encoding.UTF8.GetBytes(HistoryJson.Encode(new[]{
-                query.Fingerprint()+"/local", Ticks.ToString(CultureInfo.InvariantCulture),
-                Root.ToString(CultureInfo.InvariantCulture), Id.ToString(CultureInfo.InvariantCulture),
+                query.Fingerprint()+"/postgres", Ticks.ToString(CultureInfo.InvariantCulture),
+                "", Id.ToString(CultureInfo.InvariantCulture),
                 "", "", "", query.Start, query.End
             })));
         }
         internal static CompactHistoryCursor Decode(HistoryQuery query)
         {
-            if (query.Cursor.Length == 0) return new CompactHistoryCursor { Root=-1 };
+            if (query.Cursor.Length == 0) return new CompactHistoryCursor();
             var parts=HistoryJson.Decode<string[]>(Encoding.UTF8.GetString(Convert.FromBase64String(query.Cursor)));
-            long ticks,id; int root;
-            if (parts[0]!=query.Fingerprint()+"/local" || !Int64.TryParse(parts[1],out ticks) ||
-                !Int32.TryParse(parts[2],out root) || !Int64.TryParse(parts[3],out id) || ticks<0 || root<0 || id<1)
+            long ticks,id;
+            if (parts[0]!=query.Fingerprint()+"/postgres" || !Int64.TryParse(parts[1],out ticks) ||
+                !Int64.TryParse(parts[3],out id) || ticks<0 || ticks>DateTime.MaxValue.Ticks || id<1)
                 throw new ArgumentException("分页已过期，请重新查询");
-            return new CompactHistoryCursor{Ticks=ticks,Root=root,Id=id};
+            return new CompactHistoryCursor{Ticks=ticks,Id=id};
         }
     }
 
     internal sealed class CompactHistoryHit
     {
         internal long Ticks, Id;
-        internal int Root;
+
         internal Dictionary<string, object> Row;
     }
 
@@ -44,56 +44,8 @@ namespace TelemetryMonitor
         public string value, label, name, code, @namespace, unit;
     }
 
-    internal sealed class CompactHistoryStore : IDisposable
+    internal sealed partial class CompactHistoryStore
     {
-        internal const string Filename="history.sqlite3";
-        private string writerPath;
-        private HistorySqlite writer;
-        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Parameter[],Layout> layouts =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<Parameter[],Layout>();
-        private readonly HashSet<string> knownChoices=new HashSet<string>(StringComparer.Ordinal);
-
-        private sealed class Layout { internal string Path; internal long Id; }
-        internal void ValidateDirectory(string directory)
-        {
-            string path=Path.Combine(directory,Filename);
-            if(File.Exists(path))using(var database=new HistorySqlite(path,false))
-            {
-                using(var statement=database.Prepare("PRAGMA user_version"))
-                    if(!statement.Read() || statement.Number(0)!=1)throw new IOException("轻量历史库格式不受支持");
-            }
-        }
-        private void OpenWriter(string directory)
-        {
-            string path=Path.Combine(directory,Filename);
-            if(writer!=null&&String.Equals(writerPath,path,StringComparison.OrdinalIgnoreCase))return;
-            Dispose();
-            Directory.CreateDirectory(directory);
-            writer=new HistorySqlite(path,true);
-            try
-            {
-                using(var version=writer.Prepare("PRAGMA user_version"))
-                {
-                    if(!version.Read()||version.Number(0)>1)throw new IOException("轻量历史库格式不受支持");
-                }
-                writer.Execute("PRAGMA journal_mode=WAL");
-                writer.Execute("PRAGMA synchronous=FULL");
-                writer.Execute("PRAGMA wal_autocheckpoint=200");
-                writer.Execute("BEGIN IMMEDIATE");
-                writer.Execute("CREATE TABLE IF NOT EXISTS layouts(id INTEGER PRIMARY KEY, hash TEXT UNIQUE NOT NULL, fields BLOB NOT NULL)");
-                writer.Execute("CREATE TABLE IF NOT EXISTS parameters(id INTEGER PRIMARY KEY, ticks INTEGER NOT NULL, source TEXT NOT NULL, layout INTEGER NOT NULL, data BLOB NOT NULL)");
-                writer.Execute("CREATE TABLE IF NOT EXISTS packets(id INTEGER PRIMARY KEY, ticks INTEGER NOT NULL, source TEXT NOT NULL, source_port INTEGER, destination TEXT, destination_port INTEGER, packet_key TEXT, packet_name TEXT, outer_source INTEGER, apid INTEGER, sequence INTEGER, status TEXT, data BLOB NOT NULL)");
-                writer.Execute("CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY, ticks INTEGER NOT NULL, source TEXT NOT NULL, source_port INTEGER, destination TEXT, destination_port INTEGER, codes TEXT, names TEXT, length INTEGER)");
-                writer.Execute("CREATE TABLE IF NOT EXISTS choices(kind TEXT, value TEXT, label TEXT, PRIMARY KEY(kind,value)) WITHOUT ROWID");
-                foreach(string table in new[]{"parameters","packets","commands"})
-                    writer.Execute("CREATE INDEX IF NOT EXISTS "+table+"_time ON "+table+"(ticks)");
-                writer.Execute("PRAGMA user_version=1");
-                writer.Execute("COMMIT");
-                writerPath=path;
-            }
-            catch { Dispose(); throw; }
-        }
-
         private static byte[] Pack(byte[] plain)
         {
             using(var buffer=new MemoryStream())
@@ -127,32 +79,6 @@ namespace TelemetryMonitor
         private static byte[] Encode(object value) { return Pack(Encoding.UTF8.GetBytes(HistoryJson.Encode(value))); }
         private static T Decode<T>(byte[] content) { return HistoryJson.Decode<T>(Encoding.UTF8.GetString(Unpack(content))); }
 
-        private long LayoutId(Parameter[] fields,HistorySqlite.Statement add,HistorySqlite.Statement find,
-            Dictionary<Parameter[],long> newLayouts)
-        {
-            Layout cached;
-            if(layouts.TryGetValue(fields,out cached)&&cached.Path==writerPath)return cached.Id;
-            long found;
-            if(newLayouts.TryGetValue(fields,out found))return found;
-            var definition=fields.Select(field=>new[]{field.Reference,field.Name??"",field.Unit??""}).ToArray();
-            var data=Encoding.UTF8.GetBytes(HistoryJson.Encode(definition));
-            string hash=HistoryText.Hash(data);
-            add.Set(1,hash);add.Set(2,Pack(data));add.Insert();
-            find.Set(1,hash);
-            if(!find.Read())throw new IOException("历史参数定义未保存");
-            found=find.Number(0);
-            find.Rewind();
-            newLayouts.Add(fields,found);
-            return found;
-        }
-        private void Choice(HistorySqlite.Statement statement,HashSet<string> changes,string kind,string value,string label)
-        {
-            if(String.IsNullOrEmpty(value))return;
-            string key=kind+"\n"+value;
-            if(knownChoices.Contains(key)||!changes.Add(key))return;
-            statement.Set(1,kind);statement.Set(2,value);statement.Set(3,label??value);statement.Insert();
-        }
-
         internal static bool CompletePacket(HistoryRecord record)
         {
             var bytes=record.PayloadBytes;
@@ -160,79 +86,6 @@ namespace TelemetryMonitor
         }
         private static long EventTicks(HistoryRecord record)
         {return record.TimeBasis=="PCAP_CAPTURE"?record.ObservedTicks:record.ReceivedTicks;}
-
-        internal bool Append(string directory,List<HistoryRecord> records)
-        {
-            OpenWriter(directory);
-            var newLayouts=new Dictionary<Parameter[],long>();
-            var choices=new HashSet<string>(StringComparer.Ordinal);
-            writer.Execute("BEGIN IMMEDIATE");
-            try
-            {
-                using(var addLayout=writer.Prepare("INSERT OR IGNORE INTO layouts(hash,fields) VALUES(?,?)"))
-                using(var findLayout=writer.Prepare("SELECT id FROM layouts WHERE hash=?"))
-                using(var addChoice=writer.Prepare("INSERT OR IGNORE INTO choices(kind,value,label) VALUES(?,?,?)"))
-                using(var sample=writer.Prepare("INSERT INTO parameters(ticks,source,layout,data) VALUES(?,?,?,?)"))
-                using(var packet=writer.Prepare("INSERT INTO packets(ticks,source,source_port,destination,destination_port,packet_key,packet_name,outer_source,apid,sequence,status,data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"))
-                using(var command=writer.Prepare("INSERT INTO commands(ticks,source,source_port,destination,destination_port,codes,names,length) VALUES(?,?,?,?,?,?,?,?)"))
-                {
-                    foreach(var record in records)
-                    {
-                        long ticks=EventTicks(record);
-                        Choice(addChoice,choices,"sources",record.SourceIP,record.SourceIP);
-                        if(record.Samples!=null&&record.Samples.Length>0)
-                        {
-                            sample.Set(1,ticks);sample.Set(2,record.SourceIP);
-                            sample.Set(3,LayoutId(record.CompactFields,addLayout,findLayout,newLayouts));
-                            sample.Set(4,Encode(record.Samples.Select(value=>new[]{value.Value,value.ValueKind,value.Quality}).ToArray()));
-                            sample.Insert();
-                        }
-                        if(CompletePacket(record))
-                        {
-                            string key=record.PacketId.Length==0?"APID "+record.Apid:record.PacketId;
-                            string name=record.PacketName.Length==0?key:record.PacketName;
-                            SetEndpoint(packet,record,ticks);
-                            packet.Set(6,key);packet.Set(7,name);packet.Set(8,record.OuterSourceId);
-                            packet.Set(9,Protocol.U16(record.PayloadBytes,0)&2047);
-                            packet.Set(10,Protocol.U16(record.PayloadBytes,2)&16383);
-                            packet.Set(11,record.Status);packet.Set(12,Pack(record.PayloadBytes));packet.Insert();
-                            Choice(addChoice,choices,"packets",key,name);
-                            Choice(addChoice,choices,"statuses",record.Status,record.Status);
-                            Choice(addChoice,choices,"destinations",record.DestinationIP,record.DestinationIP);
-                        }
-                        if(record.Kind=="COMMAND_CAPTURE")
-                        {
-                            SetEndpoint(command,record,ticks);
-                            var codes=record.CompactCommandCodes??new string[0];
-                            var names=record.CompactCommandNames??new string[0];
-                            command.Set(6,HistoryJson.Encode(codes));command.Set(7,HistoryJson.Encode(names));
-                            command.Set(8,record.StoredPayloadLength);command.Insert();
-                            foreach(string code in codes)Choice(addChoice,choices,"commands",code,names.Length==0?code:code+" "+String.Join(" / ",names));
-                            foreach(string name in names)Choice(addChoice,choices,"commands",name,name);
-                            Choice(addChoice,choices,"destinations",record.DestinationIP,record.DestinationIP);
-                        }
-                    }
-                }
-                writer.Execute("COMMIT");
-            }
-            catch
-            {
-                try { writer.Execute("ROLLBACK"); } catch(IOException) { Dispose(); }
-                throw;
-            }
-            foreach(var entry in newLayouts)
-            {
-                layouts.Remove(entry.Key);
-                layouts.Add(entry.Key,new Layout{Path=writerPath,Id=entry.Value});
-            }
-            knownChoices.UnionWith(choices);
-            return newLayouts.Count>0||choices.Count>0;
-        }
-        private static void SetEndpoint(HistorySqlite.Statement command,HistoryRecord record,long ticks)
-        {
-            command.Set(1,ticks);command.Set(2,record.SourceIP);command.Set(3,record.SourcePort);
-            command.Set(4,record.DestinationIP);command.Set(5,record.DestinationPort);
-        }
 
         private static string Table(string type)
         {
@@ -261,168 +114,200 @@ namespace TelemetryMonitor
         private static bool ParameterMatches(HistoryQuery query,string[] definition)
         {return Includes(query.Selection("namespace"),Stream(definition[0]))&&Includes(query.Selection("parameter"),definition[0],definition[1],true);}
 
-        private static Dictionary<long,string[][]> ReadLayouts(HistorySqlite database)
+        private static Dictionary<long, string[][]> ReadLayouts(HistoryPostgresClient database)
         {
-            var definitions=new Dictionary<long,string[][]>();
-            using(var statement=database.Prepare("SELECT id,fields FROM layouts"))
-                while(statement.Read())definitions.Add(statement.Number(0),Decode<string[][]>(statement.Blob(1)));
-            return definitions;
-        }
-        private static Dictionary<string,object> Row(string type,int root,long id,long ticks,string source)
-        {
-            return new Dictionary<string,object>
-            {
-                {"id",type+"/"+root.ToString(CultureInfo.InvariantCulture)+"/"+id.ToString(CultureInfo.InvariantCulture)},
-                {"time",BeijingTime.Iso(new DateTime(ticks,DateTimeKind.Utc))},{"eventTicks",ticks.ToString(CultureInfo.InvariantCulture)},
-                {"sourceIP",source},{"eventTimeSource","服务器记录时间"}
-            };
-        }
-        private static void SetRowEndpoint(Dictionary<string,object> row,HistorySqlite.Statement statement)
-        {
-            row["sourcePort"]=statement.Number(3);row["destinationIP"]=statement.Text(4);row["destinationPort"]=statement.Number(5);
-        }
-        private static Dictionary<string,object> PacketRow(int root,HistorySqlite.Statement statement)
-        {
-            var row=Row("packets",root,statement.Number(0),statement.Number(1),statement.Text(2));
-            SetRowEndpoint(row,statement);
-            row["packetId"]=statement.Text(6);row["packet"]=statement.Text(7);row["outerSourceId"]=statement.Number(8);
-            row["apid"]=statement.Number(9);row["sequence"]=statement.Number(10);row["status"]=statement.Text(11);
-            row["direction"]="RECEIVE";row["kind"]="PACKET";
-            return row;
-        }
-        private static Dictionary<string,object> CommandRow(int root,HistorySqlite.Statement statement,string[] codes,string[] names)
-        {
-            var row=Row("commands",root,statement.Number(0),statement.Number(1),statement.Text(2));
-            SetRowEndpoint(row,statement);
-            row["codes"]=codes;row["names"]=names;row["length"]=statement.Number(8);
-            row["evidence"]="NPCAP_CAPTURE";row["direction"]="SEND_CAPTURE";row["status"]="OBSERVED";
-            return row;
-        }
-        private static Dictionary<string,object> ParameterRow(int root,HistorySqlite.Statement statement,string[][] definitions,int[] indices,HistoryQuery query)
-        {
-            var stored=Decode<string[][]>(statement.Blob(4));
-            var values=new Dictionary<string,object>(StringComparer.Ordinal);
-            foreach(int i in indices)
-            {
-                if(i>=stored.Length||!Includes(query.Selection("quality"),stored[i][2]))continue;
-                values[definitions[i][0]]=new Dictionary<string,object>
-                {{"value",stored[i][0]},{"valueKind",stored[i][1]},{"quality",stored[i][2]}};
-            }
-            if(values.Count==0)return null;
-            var row=Row("wide",root,statement.Number(0),statement.Number(1),statement.Text(2));row["values"]=values;return row;
+            return database.Query("SELECT id,fields FROM " + Schema + "layouts")
+                .ToDictionary(row => Number(row, "id"), row => Decode<string[][]>(ReadBytes(row["fields"])));
         }
 
-        internal IEnumerable<CompactHistoryHit> Scan(string path,int root,HistoryQuery query,CompactHistoryCursor cursor,
-            IDictionary<string,HistoryWideColumn> columns,bool includeColumns,bool unlimited=false,Action check=null)
+        private static long Number(Dictionary<string, string> row, string field)
         {
-            if(!File.Exists(path))yield break;
-            using(var database=new HistorySqlite(path,false))
+            long number;
+            return Int64.TryParse(row[field], NumberStyles.Integer, CultureInfo.InvariantCulture, out number) ? number : 0;
+        }
+
+        private static Dictionary<string, object> Row(string type, Dictionary<string, string> record)
+        {
+            long ticks = Number(record, "ticks");
+            return new Dictionary<string, object>
             {
-                // One consistent view for layout metadata and records committed by the writer.
-                database.Execute("BEGIN");
-                string type=query.Type;
-                bool parameters=type=="wide";
-                var layouts=parameters?ReadLayouts(database):null;
-                Dictionary<long,int[]> mapping=null;
-                if(parameters)
+                {"id", type + "/" + SqlNumber(ticks) + "/" + record["id"]},
+                {"time", BeijingTime.Iso(new DateTime(ticks, DateTimeKind.Utc))},
+                {"eventTicks", SqlNumber(ticks)}, {"sourceIP", record["source"]},
+                {"eventTimeSource", "服务器记录时间"}
+            };
+        }
+
+        private static void SetRowEndpoint(Dictionary<string, object> row, Dictionary<string, string> record)
+        {
+            row["sourcePort"] = Number(record, "source_port");
+            row["destinationIP"] = record["destination"];
+            row["destinationPort"] = Number(record, "destination_port");
+        }
+
+        private static Dictionary<string, object> PacketRow(Dictionary<string, string> record)
+        {
+            var row = Row("packets", record);
+            SetRowEndpoint(row, record);
+            row["packetId"] = record["packet_key"]; row["packet"] = record["packet_name"];
+            row["outerSourceId"] = Number(record, "outer_source"); row["apid"] = Number(record, "apid");
+            row["sequence"] = Number(record, "sequence"); row["status"] = record["status"];
+            row["direction"] = "RECEIVE"; row["kind"] = "PACKET";
+            return row;
+        }
+
+        private static Dictionary<string, object> CommandRow(Dictionary<string, string> record, string[] codes, string[] names)
+        {
+            var row = Row("commands", record);
+            SetRowEndpoint(row, record);
+            row["codes"] = codes; row["names"] = names; row["length"] = Number(record, "length");
+            row["evidence"] = "NPCAP_CAPTURE"; row["direction"] = "SEND_CAPTURE"; row["status"] = "OBSERVED";
+            return row;
+        }
+
+        private static Dictionary<string, object> ParameterRow(Dictionary<string, string> record, string[][] definitions, int[] indices, HistorySelection quality)
+        {
+            var stored = Decode<string[][]>(ReadBytes(record["data"]));
+            var values = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (int i in indices)
+            {
+                if (i >= stored.Length || !Includes(quality, stored[i][2])) continue;
+                values[definitions[i][0]] = new Dictionary<string, object>
+                    { {"value", stored[i][0]}, {"valueKind", stored[i][1]}, {"quality", stored[i][2]} };
+            }
+            if (values.Count == 0) return null;
+            var row = Row("wide", record); row["values"] = values; return row;
+        }
+
+        private static string MatchList(List<string> args, HistorySelection selection, string field)
+        {
+            if (selection.Values.Length == 0) return "";
+            args.Add(selection.Json);
+            return " AND " + field + " IN (SELECT pg_catalog.jsonb_array_elements_text($" + SqlNumber(args.Count) + "::jsonb))";
+        }
+
+        internal IEnumerable<CompactHistoryHit> Scan(string root, HistoryStorageConfiguration settings, HistoryQuery query,
+            CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false, Action check = null)
+        {
+            if (!settings.CanQuery) yield break;
+            using (var database = new HistoryPostgresClient(root, settings))
+            {
+                if (!HasTables(database)) yield break;
+                database.Query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+                string type = query.Type;
+                bool parameters = type == "wide";
+                var layouts = parameters ? ReadLayouts(database) : null;
+                var mapping = new Dictionary<long, int[]>();
+                if (parameters)
                 {
-                    mapping=new Dictionary<long,int[]>();
-                    foreach(var entry in layouts)
+                    foreach (var entry in layouts)
                     {
-                        var selected=Enumerable.Range(0,entry.Value.Length).Where(i=>ParameterMatches(query,entry.Value[i])).ToArray();
-                        if(selected.Length==0)continue;
-                        mapping.Add(entry.Key,selected);
-                        if(includeColumns)foreach(int i in selected)
+                        var indices = Enumerable.Range(0, entry.Value.Length).Where(i => ParameterMatches(query, entry.Value[i])).ToArray();
+                        if (indices.Length == 0) continue;
+                        mapping.Add(entry.Key, indices);
+                        if (!includeColumns) continue;
+                        foreach (int i in indices)
                         {
-                            var field=entry.Value[i];
-                            columns[field[0]]=new HistoryWideColumn{key=field[0],code=field[0],name=field[1],unit=field[2],label=field[0]+" "+field[1]};
+                            var field = entry.Value[i];
+                            columns[field[0]] = new HistoryWideColumn { key = field[0], code = field[0], name = field[1], unit = field[2], label = field[0] + " " + field[1] };
                         }
                     }
-                    if(mapping.Count==0)yield break;
+                    if (mapping.Count == 0) yield break;
                 }
-                long lower=query.AllTime?0:TimeBound(query.Start);
-                long upper=query.AllTime?DateTime.MaxValue.Ticks:TimeBound(query.End);
-                string lowerBound=root<cursor.Root?"ticks>?3":root>cursor.Root?"ticks>=?3":"(ticks>?3 OR (ticks=?3 AND id>?4))";
-                using(var statement=database.Prepare("SELECT "+Fields(type)+(parameters?",data":"")+" FROM "+Table(type)+
-                    " WHERE ticks BETWEEN ?1 AND ?2 AND "+lowerBound+" ORDER BY ticks,id"))
+
+                long lower = query.AllTime ? 0 : TimeBound(query.Start);
+                long upper = query.AllTime ? DateTime.MaxValue.Ticks : TimeBound(query.End);
+                var args = new List<string> { SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(upper),
+                    SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(lower > cursor.Ticks ? 0 : cursor.Id) };
+                string sql = "SELECT " + Fields(type) + (parameters ? ",data" : "") + " FROM " + Schema + Table(type) +
+                    " WHERE ticks BETWEEN $1 AND $2 AND (ticks,id) > ($3,$4)";
+                sql += MatchList(args, query.Selection("source"), "source");
+                if (!parameters) sql += MatchList(args, query.Selection("destination"), "destination");
+                if (type == "packets") sql += MatchList(args, query.Selection("status"), "status");
+                var packet = query.Selection("packet");
+                if (type == "packets" && packet.IsList) sql += MatchList(args, packet, "packet_key");
+                if (parameters && mapping.Count < layouts.Count)
                 {
-                    statement.Set(1,Math.Max(lower,cursor.Ticks));statement.Set(2,upper);statement.Set(3,cursor.Ticks);
-                    if(root==cursor.Root)statement.Set(4,cursor.Id);
-                    int count=0;
-                    while((unlimited||count<=query.Size)&&statement.Read())
+                    args.Add("{" + String.Join(",", mapping.Keys.Select(SqlNumber)) + "}");
+                    sql += " AND layout=ANY($" + SqlNumber(args.Count) + "::bigint[])";
+                }
+                sql += " ORDER BY ticks,id LIMIT 256";
+
+                var quality = query.Selection("quality");
+                var wanted = query.Selection("command");
+                int count = 0;
+                while (unlimited || count <= query.Size)
+                {
+                    if (check != null) check();
+                    var records = database.Query(sql, args.ToArray());
+                    foreach (var record in records)
                     {
-                        if(check!=null)check();
-                        if(!Includes(query.Selection("source"),statement.Text(2)))continue;
-                        Dictionary<string,object> row;
-                        if(parameters)
+                        if (check != null) check();
+                        args[2] = record["ticks"]; args[3] = record["id"];
+                        Dictionary<string, object> row;
+                        if (parameters)
                         {
-                            long layout=statement.Number(3);int[] indices;
-                            if(!mapping.TryGetValue(layout,out indices))continue;
-                            row=ParameterRow(root,statement,layouts[layout],indices,query);
-                            if(row==null)continue;
+                            long layout = Number(record, "layout"); int[] indices;
+                            if (!mapping.TryGetValue(layout, out indices)) continue;
+                            row = ParameterRow(record, layouts[layout], indices, quality);
+                            if (row == null) continue;
+                        }
+                        else if (type == "packets")
+                        {
+                            if (!Includes(packet, record["packet_key"], record["packet_name"], true)) continue;
+                            row = PacketRow(record);
                         }
                         else
                         {
-                            if(!Includes(query.Selection("destination"),statement.Text(4)))continue;
-                            if(type=="packets")
-                            {
-                                if(!Includes(query.Selection("packet"),statement.Text(6),statement.Text(7),true)||
-                                    !Includes(query.Selection("status"),statement.Text(11)))continue;
-                                row=PacketRow(root,statement);
-                            }
-                            else
-                            {
-                                var codes=HistoryJson.Decode<string[]>(statement.Text(6));
-                                var names=HistoryJson.Decode<string[]>(statement.Text(7));
-                                var wanted=query.Selection("command");
-                                if(wanted.Values.Length>0&&!codes.Concat(names).Any(code=>Includes(wanted,code,allowContains:true)))continue;
-                                row=CommandRow(root,statement,codes,names);
-                            }
+                            var codes = HistoryJson.Decode<string[]>(record["codes"]);
+                            var names = HistoryJson.Decode<string[]>(record["names"]);
+                            if (wanted.Values.Length > 0 && !codes.Concat(names).Any(code => Includes(wanted, code, allowContains:true))) continue;
+                            row = CommandRow(record, codes, names);
                         }
-                        count++;
-                        yield return new CompactHistoryHit{Id=statement.Number(0),Ticks=statement.Number(1),Root=root,Row=row};
+                        yield return new CompactHistoryHit { Id = Number(record, "id"), Ticks = Number(record, "ticks"), Row = row };
+                        if (!unlimited && ++count > query.Size) yield break;
                     }
+                    if (records.Count < 256) yield break;
                 }
             }
         }
 
-        internal object Detail(string[] roots,string identifier)
+        internal object Detail(string root, HistoryStorageConfiguration settings, string identifier)
         {
-            var parts=identifier.Split('/');int index;long id;
-            if(parts.Length!=3||(parts[0]!="packets"&&parts[0]!="commands")||!Int32.TryParse(parts[1],out index)||
-               !Int64.TryParse(parts[2],out id)||index<0||index>=roots.Length||id<1)
-                throw new ArgumentException("历史记录编号无效");
-            string path=Path.Combine(roots[index],Filename);
-            if(!File.Exists(path))throw new ArgumentException("历史记录文件不存在");
-            string type=parts[0];bool packet=type=="packets";
-            using(var database=new HistorySqlite(path,false))
-            using(var statement=database.Prepare("SELECT "+Fields(type)+(packet?",data":"")+" FROM "+Table(type)+" WHERE id=?"))
+            var parts = identifier.Split('/'); long ticks, id;
+            if (parts.Length != 3 || (parts[0] != "packets" && parts[0] != "commands") ||
+                !Int64.TryParse(parts[1], out ticks) || ticks <= 0 || ticks > DateTime.MaxValue.Ticks ||
+                !Int64.TryParse(parts[2], out id) || id < 1)
+                throw new ArgumentException("历史记录编号无效，请重新查询");
+            if (!settings.CanQuery) throw new InvalidOperationException("历史数据库未配置");
+            string type = parts[0]; bool packet = type == "packets";
+            using (var database = new HistoryPostgresClient(root, settings))
             {
-                statement.Set(1,id);
-                if(!statement.Read())throw new ArgumentException("历史记录不存在");
-                var row=packet?PacketRow(index,statement):CommandRow(index,statement,HistoryJson.Decode<string[]>(statement.Text(6)),HistoryJson.Decode<string[]>(statement.Text(7)));
-                string hex=packet?BitConverter.ToString(Unpack(statement.Blob(12))).Replace('-',' '):"";
-                return new{time=row["time"],eventTimeSource=row["eventTimeSource"],sppHex=hex,udpHex="",recordJson=HistoryJson.Encode(row)};
+                if (!HasTables(database)) throw new ArgumentException("历史记录不存在");
+                var records = database.Query("SELECT " + Fields(type) + (packet ? ",data" : "") + " FROM " + Schema + Table(type) +
+                    " WHERE ticks=$1 AND id=$2", SqlNumber(ticks), SqlNumber(id));
+                if (records.Count == 0) throw new ArgumentException("历史记录不存在");
+                var record = records[0];
+                var row = packet ? PacketRow(record) : CommandRow(record, HistoryJson.Decode<string[]>(record["codes"]), HistoryJson.Decode<string[]>(record["names"]));
+                string hex = packet ? BitConverter.ToString(Unpack(ReadBytes(record["data"]))).Replace('-', ' ') : "";
+                return new { time = row["time"], eventTimeSource = row["eventTimeSource"], sppHex = hex, udpHex = "", recordJson = HistoryJson.Encode(row) };
             }
         }
 
-        internal void Choices(string path,Dictionary<string,Dictionary<string,CompactHistoryChoice>> options)
+        internal void Choices(string root, HistoryStorageConfiguration settings, Dictionary<string, Dictionary<string, CompactHistoryChoice>> options)
         {
-            if(!File.Exists(path))return;
-            using(var database=new HistorySqlite(path,false))
-            using(var statement=database.Prepare("SELECT kind,value,label FROM choices"))
+            if (!settings.CanQuery) return;
+            using (var database = new HistoryPostgresClient(root, settings))
             {
-                while(statement.Read())
-                {
-                    string category=statement.Text(0), value=statement.Text(1), label=statement.Text(2);
-                    AddChoice(options,category,new CompactHistoryChoice{value=value,label=label,name=label});
-                }
-                foreach(var group in ReadLayouts(database).Values)
-                    foreach(var field in group)
+                if (!HasTables(database)) return;
+                foreach (var row in database.Query("SELECT kind,value,label FROM " + Schema + "choices"))
+                    AddChoice(options, row["kind"], new CompactHistoryChoice { value = row["value"], label = row["label"], name = row["label"] });
+                foreach (var group in ReadLayouts(database).Values)
+                    foreach (var field in group)
                     {
-                        string stream=Stream(field[0]);
-                        AddChoice(options,"parameters",new CompactHistoryChoice{value=field[0],code=field[0],name=field[1],label=field[0]+" "+field[1],@namespace=stream,unit=field[2]});
-                        if(stream.Length>0)AddChoice(options,"namespaces",new CompactHistoryChoice{value=stream,label=stream});
+                        string stream = Stream(field[0]);
+                        AddChoice(options, "parameters", new CompactHistoryChoice { value = field[0], code = field[0], name = field[1], label = field[0] + " " + field[1], @namespace = stream, unit = field[2] });
+                        if (stream.Length > 0) AddChoice(options, "namespaces", new CompactHistoryChoice { value = stream, label = stream });
                     }
             }
         }
@@ -433,10 +318,5 @@ namespace TelemetryMonitor
             values[choice.value]=choice;
         }
 
-        public void Dispose()
-        {
-            if(writer!=null){writer.Dispose();writer=null;}
-            writerPath=null;knownChoices.Clear();
-        }
     }
 }

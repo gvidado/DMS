@@ -53,7 +53,7 @@ namespace TelemetryMonitor
                 module=LoadLibraryEx(path,IntPtr.Zero,0x00000100|0x00001000);if(module==IntPtr.Zero)throw new InvalidOperationException("数据库客户端加载失败："+new Win32Exception(Marshal.GetLastWin32Error()).Message);
             }
             var keys=new[]{"host","port","dbname","user","password","connect_timeout","client_encoding","application_name","options","sslmode"};
-            var values=new[]{configuration.Host,configuration.Port.ToString(),configuration.Database,configuration.Username,configuration.Password(),"3","UTF8","TelemetryHistory","-c statement_timeout=15000 -c lock_timeout=3000 -c timezone=UTC -c client_min_messages=warning","prefer"};
+            var values=new[]{configuration.Host,configuration.Port.ToString(),configuration.Database,configuration.Username,configuration.Password(),"3","UTF8","TelemetryHistory","-c statement_timeout=15000 -c lock_timeout=3000 -c timezone=UTC -c bytea_output=hex -c client_min_messages=warning","prefer"};
             var allocated=new List<IntPtr>();try
             {
                 var k=new IntPtr[keys.Length+1];var v=new IntPtr[keys.Length+1];for(int i=0;i<keys.Length;i++){k[i]=Utf8(keys[i]);v[i]=Utf8(values[i]);allocated.Add(k[i]);allocated.Add(v[i]);}

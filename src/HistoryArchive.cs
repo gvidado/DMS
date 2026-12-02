@@ -41,17 +41,12 @@ namespace TelemetryMonitor
             root=directory;stateDirectory=Path.Combine(root,"data","history-state");Directory.CreateDirectory(stateDirectory);
             string path=Path.Combine(root,"config","history-storage.json");configuration=File.Exists(path)?JsonFile.Load<HistoryStorageConfiguration>(path):new HistoryStorageConfiguration();configuration.Validate();
             string state=Path.Combine(stateDirectory,"state.json");local=File.Exists(state)?JsonFile.Load<HistoryLocalState>(state):new HistoryLocalState();
-            if(configuration.RecordingEnabled)RegisterArchive(configuration.DirectoryFor(root));
-            string pendingPath=Path.Combine(stateDirectory,"pending-settings.json");if(File.Exists(pendingPath)){pending=JsonFile.Load<HistoryStorageConfiguration>(pendingPath);pending.Validate();RegisterArchive(pending.DirectoryFor(root));ApplyPending(true);}
-            archiveThread=new Thread(ArchiveLoop){IsBackground=true,Name="Local history writer"};archiveThread.Start();
+            string pendingPath=Path.Combine(stateDirectory,"pending-settings.json");if(File.Exists(pendingPath)){pending=JsonFile.Load<HistoryStorageConfiguration>(pendingPath);pending.Validate();ApplyPending(true);}
+            archiveThread=new Thread(ArchiveLoop){IsBackground=true,Name="PostgreSQL history writer"};archiveThread.Start();
         }
         internal bool RecordingEnabled { get { return configuration.RecordingEnabled; } }
         internal HistoryStorageConfiguration Configuration {get{HistoryStorageConfiguration value;lock(gate)value=pending??configuration;return HistoryJson.Decode<HistoryStorageConfiguration>(HistoryJson.Encode(value));}}
-        private void RegisterArchive(string directory)
-        {
-            string path=Path.GetFullPath(directory);Directory.CreateDirectory(path);compactHistory.ValidateDirectory(path);
-            lock(stateGate){if(!local.ArchiveRoots.Any(p=>String.Equals(p,path,StringComparison.OrdinalIgnoreCase))){local.ArchiveRoots.Add(path);JsonFile.Save(Path.Combine(stateDirectory,"state.json"),local);}}
-        }
+        private HistoryStorageConfiguration ActiveHistorySettings { get { return configuration; } }
         internal HistoryRecord Record(string kind,EventStamp stamp)
         {
             return new HistoryRecord{Kind=kind,Boot=boot,TimeBasis=stamp.Basis,
@@ -67,7 +62,7 @@ namespace TelemetryMonitor
                 if(archiveError.Length>0)throw new IOException(archiveError);
                 if(queuedBytes>QueueLimit)
                 {
-                    archiveError="历史归档队列达到保护上限，已停止采集以避免静默丢弃；请检查磁盘";
+                    archiveError="历史归档队列达到保护上限，已停止采集以避免静默丢弃；请检查 PostgreSQL";
                     var handler=StorageFault;
                     if(handler!=null)ThreadPool.QueueUserWorkItem(_=>handler(archiveError));
                     throw new IOException(archiveError);
@@ -90,7 +85,7 @@ namespace TelemetryMonitor
                 if(expectedRevision!=current.Revision)throw new InvalidOperationException("历史存储配置已被其他用户修改，请重新载入");
                 value.EncryptedPassword=password==null?current.EncryptedPassword:HistoryStorageConfiguration.Protect(password);
                 value.Revision=Guid.NewGuid().ToString("N");
-                RegisterArchive(value.DirectoryFor(root));
+                value.ArchiveDirectory=current.ArchiveDirectory;
                 JsonFile.Save(Path.Combine(stateDirectory,"pending-settings.json"),value);
                 lock(gate)
                 {
@@ -116,6 +111,7 @@ namespace TelemetryMonitor
                     pending=null;
                     pendingAt="";
                 }
+                Interlocked.Increment(ref historyDefinitionGeneration);
                 wake.Set();
                 File.Delete(Path.Combine(stateDirectory,"pending-settings.json"));
                 return true;
@@ -123,37 +119,29 @@ namespace TelemetryMonitor
         }
         internal object Status()
         {
-            HistoryStorageConfiguration settings;lock(gate)settings=configuration;long free=-1,total=-1;try{var drive=new DriveInfo(Path.GetPathRoot(settings.DirectoryFor(root)));free=drive.AvailableFreeSpace;total=drive.TotalSize;}catch(IOException){}catch(UnauthorizedAccessException){}
-            long compactBytes=0;
-            foreach(string directory in HistoryRoots())
-                foreach(string name in new[]{CompactHistoryStore.Filename,CompactHistoryStore.Filename+"-wal"})
-                {
-                    var file=new FileInfo(Path.Combine(directory,name));try{if(file.Exists)compactBytes+=file.Length;}catch(IOException){}
-                    catch(UnauthorizedAccessException){}
-                }
-            lock(gate)return new{enabled=configuration.RecordingEnabled,permanent=true,storage="sqlite",compactBytes,databaseEnabled=configuration.DatabaseEnabled,archiveDirectory=configuration.DirectoryFor(root),pending=pending!=null,pendingAt,
+            lock(gate)return new{enabled=configuration.RecordingEnabled,permanent=true,storage="postgresql",
+                databaseEnabled=configuration.CanQuery,pending=pending!=null,pendingAt,
                 queued=queue.Count,queuedBytes,received=queuedRecords,archivedEvents,archivedSegments,lastArchivedOrdinal,lastArchive,archiveError,
                 parameterDefinitionsRevision=Interlocked.Read(ref historyDefinitionGeneration),
-                freeBytes=free,totalBytes=total,lowSpace=free>=0&&free<Math.Max(10L*1024*1024*1024,total/10),
                 timing=new{clock="UTC + Stopwatch",monotonicFrequency=System.Diagnostics.Stopwatch.Frequency,boot,accuracyVerified=false,note="时间戳分辨率不等同实际时钟误差；精度需现场校验"}};
         }
         private void ArchiveLoop()
         {
             var records=new List<HistoryRecord>(ArchiveBatchRecords);
-            string directory;
+            HistoryStorageConfiguration settings;
             long bytes;
-            while(TakeArchiveBatch(records,out directory,out bytes))
+            while(TakeArchiveBatch(records,out settings,out bytes))
             {
                 while(true)
                 {
                     try
                     {
-                        if(compactHistory.Append(directory,records))
+                        if(compactHistory.Append(root,settings,records))
                             Interlocked.Increment(ref historyDefinitionGeneration);
                     }
                     catch(Exception error)
                     {
-                        string message="轻量历史写入失败，待写入记录仍在队列："+error.Message;
+                        string message="PostgreSQL 历史写入失败，待写入记录仍在队列："+error.Message;
                         bool first;
                         lock(gate){first=archiveError.Length==0;archiveError=message;}
                         if(first&&StorageFault!=null)
@@ -163,7 +151,7 @@ namespace TelemetryMonitor
                         }
                         if(closed)return;
                         wake.WaitOne(1000);
-                        lock(gate)directory=configuration.DirectoryFor(root);
+                        settings=configuration;
                         continue;
                     }
                     lock(gate)
@@ -181,10 +169,10 @@ namespace TelemetryMonitor
                 records.Clear();
             }
         }
-        private bool TakeArchiveBatch(List<HistoryRecord> records,out string directory,out long bytes)
+        private bool TakeArchiveBatch(List<HistoryRecord> records,out HistoryStorageConfiguration settings,out long bytes)
         {
             long deadline=0;
-            directory="";
+            settings=null;
             bytes=0;
             while(true)
             {
@@ -201,7 +189,7 @@ namespace TelemetryMonitor
                         long now=Stopwatch.GetTimestamp();
                         if(deadline==0)
                         {
-                            directory=configuration.DirectoryFor(root);
+                            settings=configuration;
                             deadline=now;
                             if(!closed&&queue.Count<128&&queuedBytes<1024*1024)
                                 deadline+=configuration.FlushMilliseconds*Stopwatch.Frequency/1000;

@@ -18,5 +18,4 @@ Write-Host 'Passwords are entered locally without being echoed or saved in this 
 if ($LASTEXITCODE -ne 0) { throw 'Database initialization did not finish. Read the PostgreSQL error above; existing databases were not reset.' }
 Write-Host 'Next: open System Configuration > History Storage in the web application.'
 Write-Host 'Use 127.0.0.1, port 5432 (or your selected port), telemetry_history, telemetry_ingest.'
-Write-Host 'Recommended permanent archive directory: D:\TelemetryHistory.'
-Write-Host 'Save the application password there, then check/initialize history tables.'
+Write-Host 'Save the application password and test the connection. The compact tables are created on the first successful batch.'

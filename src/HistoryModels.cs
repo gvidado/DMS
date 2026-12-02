@@ -15,6 +15,7 @@ namespace TelemetryMonitor
         public bool DatabaseEnabled;
         public bool? ArchiveEnabled;
         internal bool RecordingEnabled { get { return ArchiveEnabled ?? DatabaseEnabled; } }
+        internal bool CanQuery { get { return RecordingEnabled || DatabaseEnabled || !String.IsNullOrEmpty(EncryptedPassword); } }
         internal void Validate()
         {
             if(SchemaVersion!=1)throw new ArgumentException("历史存储配置版本不支持");

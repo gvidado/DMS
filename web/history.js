@@ -4,15 +4,14 @@ window.HistoryUI=(()=>{
   queryView.id='view-history';configView.id='view-history-config';
   document.querySelector('.page-content').append(queryView,configView);
   names['history']=['历史查询','按北京时间查询参数、SPP 包和监视到的指令。'];
-  names['history-config']=['历史存储配置','设置本机历史库目录。'];
+  names['history-config']=['历史存储配置','设置 PostgreSQL 历史采集。'];
   const h=id=>document.getElementById(id);
   queryView.innerHTML=`<section class="panel">
     <div class="panel-heading"><h2>历史查询</h2><a href="/?view=history-config" target="_blank" rel="noopener" class="button">历史存储配置 ↗</a></div>
     <div class="section-pad">
       <div id="history-status" class="history-status" role="status"></div>
       <p id="history-storage-error" class="form-error" role="alert"></p>
-      <div class="rule-toolbar"><nav id="history-types" class="history-types" aria-label="历史记录类别"></nav>
-        <label id="history-legacy-choice" class="check-label hidden"><input id="history-legacy" type="checkbox">查询旧 PostgreSQL 记录</label></div>
+      <div class="rule-toolbar"><nav id="history-types" class="history-types" aria-label="历史记录类别"></nav></div>
       <form id="history-query-form">
         <div class="history-query-time">
           <label>开始时间（北京时间）<input id="history-start" type="datetime-local" step="0.001" required></label>
@@ -37,31 +36,27 @@ window.HistoryUI=(()=>{
       <button id="history-next" class="button small" disabled>下一页</button>
     </div></div></section>`;
   configView.innerHTML=`<section class="panel">
-    <div class="panel-heading"><h2>本机历史存储</h2></div>
+    <div class="panel-heading"><h2>PostgreSQL 历史存储</h2></div>
     <div class="section-pad">
       <div id="history-config-status" class="history-status" role="status"></div>
+      <p id="history-config-storage-error" class="form-error" role="alert"></p>
       <p id="history-config-error" class="form-error" role="alert"></p>
       <p id="history-config-access" class="muted"></p>
       <form id="history-config-form">
         <div class="form-grid">
-          <label>历史存储目录<input id="history-directory" placeholder="D:\\TelemetryHistory"><small>留空使用程序目录下的 data/history。</small></label>
           <label>写入间隔（毫秒）<input id="history-flush" type="number" min="100" max="10000" value="1000"></label>
           <label class="check-label"><input id="history-archive-enabled" type="checkbox">启用历史采集</label>
         </div>
-        <details class="import-details">
-          <summary>旧 PostgreSQL 查询设置</summary>
-          <div class="form-grid">
-            <label class="check-label"><input id="history-db-enabled" type="checkbox">允许查询旧 PostgreSQL 历史</label>
+        <div class="form-grid">
             <label>地址<input id="history-db-host" value="127.0.0.1"></label>
             <label>端口<input id="history-db-port" type="number" min="1" max="65535" value="5432"></label>
             <label>数据库名<input id="history-db-name" value="telemetry_history"></label>
             <label>账号<input id="history-db-user" value="telemetry_ingest" autocomplete="off"></label>
             <label>密码<input id="history-db-password" type="password" autocomplete="new-password"></label>
-          </div>
-          <button id="history-test-connection" class="button" type="button">测试已保存的旧库连接</button>
-        </details>
+        </div>
         <div class="rule-toolbar">
           <button id="history-config-save" class="button primary" type="submit">保存存储配置</button>
+          <button id="history-test-connection" class="button" type="button">测试已保存的连接</button>
           <button id="history-config-reload" class="button" type="button">取消修改 / 重新载入</button>
         </div>
       </form>
@@ -93,7 +88,6 @@ window.HistoryUI=(()=>{
   function now(){return utcAt+performance.now()-clockAt;}
   function inputTime(utc){return new Date(utc+8*3600000).toISOString().slice(0,23);}
   function time(value){return String(value||'—').replace('T',' ').replace(/(?:Z|[+-]\d{2}:\d{2})$/,'');}
-  function legacy(){return h('history-legacy').checked;}
   function allTime(){return h('history-all-time').checked;}
   function clearPage(){
     controller?.abort();controller=null;generation++;loading=false;cursor=next='';page=1;previous=[];
@@ -125,13 +119,13 @@ window.HistoryUI=(()=>{
   chooser.mount(h('history-filters'),()=>{clearPage();controls();});
   resetFilters();
   function values(){
-    return {type,legacy:legacy(),allTime:allTime(),start:h('history-start').value,end:h('history-end').value,...chooser.values()};
+    return {type,allTime:allTime(),start:h('history-start').value,end:h('history-end').value,...chooser.values()};
   }
   async function loadOptions(){
-    const expected=++optionsGeneration,isLegacy=legacy();
+    const expected=++optionsGeneration;
     h('history-options-refresh').disabled=true;
     try{
-      const data=await api('history/options'+(isLegacy?'?legacy=true':''));
+      const data=await api('history/options');
       if(expected!==optionsGeneration)return;
       updateClock(data);chooser.update(data);curveOptions=data;lastOptions=data.definitionGeneration;
       if(!timeEdited&&!allTime()){h('history-start').value=inputTime(now()-3600000);h('history-end').value=inputTime(now());}
@@ -143,15 +137,11 @@ window.HistoryUI=(()=>{
     statusBusy=true;
     try{
       const state=await api('history/status');
-      const size=(Number(state.compactBytes||0)/1048576).toFixed(2);
-      const message=(state.enabled?'历史采集已启用':'历史采集未启用')+' · 本机历史库 '+size+' MiB · 待写入 '+state.queued+' 条'+(state.pending?' · 配置待生效':'');
+      const message='PostgreSQL · '+(state.enabled?'历史采集已启用':'历史采集未启用')+
+        ' · 待写入 '+state.queued+' 条'+(state.pending?' · 配置待生效':'');
       for(const id of ['history-status','history-config-status'])h(id).textContent=message;
-      h('history-storage-error').textContent=[state.archiveError,state.lowSpace?'历史盘可用空间偏低':''].filter(Boolean).join('\n');
-      if(state.archiveError&&app.view==='history-config')h('history-config-error').textContent=state.archiveError;
-      const wasLegacy=legacy();
-      h('history-legacy-choice').classList.toggle('hidden',!state.databaseEnabled);
-      if(!state.databaseEnabled)h('history-legacy').checked=false;
-      if(app.view==='history'&&(wasLegacy!==legacy()||(!legacy()&&state.parameterDefinitionsRevision!==lastOptions&&!h('history-options-refresh').disabled)))loadOptions();
+      for(const id of ['history-storage-error','history-config-storage-error'])h(id).textContent=state.archiveError||'';
+      if(app.view==='history'&&state.parameterDefinitionsRevision!==lastOptions&&!h('history-options-refresh').disabled)loadOptions();
     }catch(error){h('history-storage-error').textContent=error.message;}
     finally{statusBusy=false;}
   }
@@ -231,18 +221,18 @@ window.HistoryUI=(()=>{
     if(!app.user?.admin){h('history-config-access').textContent='存储配置由管理员管理。';controls();return;}
     try{
       settings=await api('history/config');
-      h('history-directory').value=settings.ArchiveDirectory;h('history-flush').value=settings.FlushMilliseconds;h('history-archive-enabled').checked=settings.ArchiveEnabled;
-      h('history-db-enabled').checked=settings.DatabaseEnabled;h('history-db-host').value=settings.Host;h('history-db-port').value=settings.Port;
+      h('history-flush').value=settings.FlushMilliseconds;h('history-archive-enabled').checked=settings.ArchiveEnabled;
+      h('history-db-host').value=settings.Host;h('history-db-port').value=settings.Port;
       h('history-db-name').value=settings.Database;h('history-db-user').value=settings.Username;
-      h('history-db-password').value='';h('history-db-password').placeholder=settings.hasPassword?'留空保留已保存密码':'填写旧库密码';
+      h('history-db-password').value='';h('history-db-password').placeholder=settings.hasPassword?'留空保留已保存密码':'填写数据库账号密码';
     }catch(error){h('history-config-error').textContent=error.message;}
     controls();
   }
   h('history-config-form').addEventListener('submit',async event=>{
     event.preventDefault();if(!settings||configBusy)return;configBusy=true;controls();h('history-config-error').textContent='';
     try{
-      const configuration={ArchiveDirectory:h('history-directory').value.trim(),FlushMilliseconds:Number(h('history-flush').value),
-        ArchiveEnabled:h('history-archive-enabled').checked,DatabaseEnabled:h('history-db-enabled').checked,
+      const configuration={FlushMilliseconds:Number(h('history-flush').value),
+        ArchiveEnabled:h('history-archive-enabled').checked,DatabaseEnabled:true,
         Host:h('history-db-host').value.trim(),Port:Number(h('history-db-port').value),
         Database:h('history-db-name').value.trim(),Username:h('history-db-user').value.trim()};
       const password=h('history-db-password').value;
@@ -253,19 +243,23 @@ window.HistoryUI=(()=>{
   });
   h('history-test-connection').addEventListener('click',async()=>{
     h('history-config-error').textContent='';
-    try{await api('history/test',{});toast('旧数据库连接正常');}catch(error){h('history-config-error').textContent=error.message;}
+    try{
+      const result=await api('history/test',{});
+      if(result.server.schema_ready!=='t'&&result.server.can_create!=='t')
+        throw Error('连接正常，当前账号缺少创建历史表所需的权限');
+      toast(result.server.schema_ready==='t'?'数据库连接正常，精简历史表已就绪':'数据库连接正常，首批历史数据写入时创建精简表');
+    }catch(error){h('history-config-error').textContent=error.message;}
   });
   h('history-config-reload').addEventListener('click',loadConfig);
   h('history-query-form').addEventListener('submit',event=>{event.preventDefault();clearPage();search(true);});
   h('history-options-refresh').addEventListener('click',loadOptions);
   h('history-reset').addEventListener('click',()=>{resetFilters();controls();search();});
   h('history-all-time').addEventListener('change',()=>{setInputs();clearPage();controls();});
-  h('history-legacy').addEventListener('change',()=>{resetFilters();chooser.update({});controls();loadOptions();search();});
   for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();});
   h('history-prev').addEventListener('click',()=>{cursor=previous.pop()||'';page--;search();});
   h('history-next').addEventListener('click',()=>{previous.push(cursor);cursor=next;page++;search();});
   h('history-curve-open').addEventListener('click',()=>window.HistoryCurveUI.open({
-    parameters:curveOptions.parameters||[],sources:curveOptions.sources||[],legacy:legacy(),
+    parameters:curveOptions.parameters||[],sources:curveOptions.sources||[],
     start:h('history-start').value,end:h('history-end').value,selected:chooser.values().parameter
   }));
   h('history-export').addEventListener('click',exportRows);
@@ -275,7 +269,7 @@ window.HistoryUI=(()=>{
     await Promise.allSettled([status(),loadOptions()]);controls();
   }
   function reset(){
-    optionsGeneration++;settings=null;h('history-legacy').checked=false;h('history-db-password').value='';
+    optionsGeneration++;settings=null;h('history-db-password').value='';
     chooser.update({});curveOptions={};window.HistoryCurveUI.close();detail.close();resetFilters();controls();
   }
   setInterval(()=>{if(app.user&&['history','history-config'].includes(app.view))status();},2500);
