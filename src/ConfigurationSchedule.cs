@@ -14,11 +14,13 @@ namespace TelemetryMonitor
     internal sealed class ConfigurationEditor
     {
         internal Server Owner;internal string Root;internal Monitor Monitor;internal CommandTransmitter Transmitter;
+        internal bool BaselinePersisted;
         internal Dictionary<string,string> Base=new Dictionary<string,string>(),Initial=new Dictionary<string,string>();
     }
     internal sealed class PendingConfigurationManifest
     {
         public Dictionary<string,string> Base=new Dictionary<string,string>(),Initial=new Dictionary<string,string>();
+        public bool ExternalBaseline;
         public string SavedAt="",Actor="";
     }
     public sealed partial class Server
@@ -65,9 +67,17 @@ namespace TelemetryMonitor
                 if(File.Exists(manifest))try
                 {
                     var saved=ConfigurationJson().Deserialize<PendingConfigurationManifest>(File.ReadAllText(manifest,Encoding.UTF8));
-                    configurationEditor=CreateConfigurationEditor(ConfigurationEditorRoot,saved.Base,saved.Initial);configurationSavedAt=saved.SavedAt;configurationActor=saved.Actor;RefreshConfigurationDirty();
+                    var baseline=saved.ExternalBaseline
+                        ? ConfigurationJson().Deserialize<PendingConfigurationManifest>(File.ReadAllText(Path.Combine(ConfigurationEditorRoot,"baseline.json"),Encoding.UTF8))
+                        : saved;
+                    if(baseline==null||baseline.Base==null||baseline.Initial==null||
+                        (saved.ExternalBaseline&&ConfigurationFiles.Any(name=>!baseline.Base.ContainsKey(name)||!baseline.Initial.ContainsKey(name))))
+                        throw new InvalidDataException("待生效配置基线不完整");
+                    configurationEditor=CreateConfigurationEditor(ConfigurationEditorRoot,baseline.Base,baseline.Initial);
+                    configurationEditor.BaselinePersisted=saved.ExternalBaseline;
+                    configurationSavedAt=saved.SavedAt;configurationActor=saved.Actor;RefreshConfigurationDirty();
                 }
-                catch(Exception ex){configurationError="待生效配置恢复失败，原文件保留："+ex.Message;}
+                catch(Exception ex){DisposeConfigurationEditor();configurationDirty.Clear();configurationError="待生效配置恢复失败，原文件保留："+ex.Message;}
                 if(configurationEditor!=null&&configurationDirty.Count==0)RetireConfigurationEditor();
                 ApplyIdleConfiguration();
             }
@@ -135,7 +145,16 @@ namespace TelemetryMonitor
                 if(File.Exists(path))File.Delete(path);
                 return;
             }
-            var value=new PendingConfigurationManifest{Base=configurationEditor.Base,Initial=configurationEditor.Initial,SavedAt=configurationSavedAt,Actor=configurationActor};
+            if(!configurationEditor.BaselinePersisted)
+            {
+                WritePendingManifest(Path.Combine(ConfigurationEditorRoot,"baseline.json"),
+                    new PendingConfigurationManifest{Base=configurationEditor.Base,Initial=configurationEditor.Initial});
+                configurationEditor.BaselinePersisted=true;
+            }
+            WritePendingManifest(path,new PendingConfigurationManifest{ExternalBaseline=true,SavedAt=configurationSavedAt,Actor=configurationActor});
+        }
+        private static void WritePendingManifest(string path,PendingConfigurationManifest value)
+        {
             string temp=path+".tmp";File.WriteAllText(temp,ConfigurationJson().Serialize(value),new UTF8Encoding(false));
             if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
         }
@@ -184,6 +203,56 @@ namespace TelemetryMonitor
             if(ctx.Request.HttpMethod=="GET"&&Query(ctx.Request,"draft")!="1")return null;
             return new ConfigurationRequestScope(this,ctx);
         }
+        private bool HandleIdleListenerSettings(HttpListenerContext ctx,Session session)
+        {
+            var request=ctx.Request;
+            if(request.Url.AbsolutePath!="/api/config")return false;
+            bool read=request.HttpMethod=="GET"&&Query(request,"draft")=="1";
+            if(!read&&request.HttpMethod!="POST")return false;
+            Settings settings;
+            lock(configurationEditGate)lock(commandGate)
+            {
+                if(configurationEditor!=null||File.Exists(Path.Combine(ConfigurationEditorRoot,"pending.json")))return false;
+                if(read)
+                {
+                    lock(liveMonitor.Gate)settings=liveMonitor.Config;
+                }
+                else
+                {
+                    if(liveMonitor.ConfigurationMonitoringActive)return false;
+                    settings=JsonFile.Decode<Settings>(JsonFile.Encode(Body(request)));
+                    settings.Validate();
+                    settings.WebPort=liveMonitor.Config.WebPort;
+                    settings.WebHost=liveMonitor.Config.WebHost;
+                    string text=JsonFile.Encode(settings);
+                    if(!SameConfigText(text,JsonFile.Encode(liveMonitor.Config)))
+                    {
+                        var elapsed=Stopwatch.StartNew();
+                        string[] files={"server.json"};
+                        string directory=Path.Combine(root,"config");
+                        var plan=CommandEditFiles.Plan(directory,files[0],Encoding.UTF8.GetBytes(text));
+                        var change=liveMonitor.PrepareRuntimeConfiguration(null,files,settings);
+                        lock(liveMonitor.Gate)
+                        {
+                            liveMonitor.ArchiveChangedConfigurationData(change);
+                            CommandEditFiles.Commit(directory,new List<CommandEditFile>{plan});
+                            liveMonitor.AdoptRuntimeConfiguration(null,change,liveTransmitter.SequenceRevision,files,settings);
+                        }
+                        configurationActor=auth.User(session).DisplayName;
+                        configurationLastFiles=files;
+                        configurationLastDurationMs=Math.Round(elapsed.Elapsed.TotalMilliseconds,1);
+                        configurationLastApplied=BeijingTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                        configurationLastApplyId=Guid.NewGuid().ToString("N");
+                        configurationError="";
+                        liveMonitor.Note("info","配置修改人："+configurationActor);
+                        ctx.Response.Headers["X-Configuration-Applied"]="true";
+                    }
+                    ctx.Response.Headers["X-Configuration-Pending"]="false";
+                }
+            }
+            Json(ctx.Response,read?(object)settings:new{ok=true},200);
+            return true;
+        }
         private object ConfigurationScheduleInfo()
         {
             lock(commandGate){bool active=liveMonitor.ConfigurationMonitoringActive;return new{intervalSeconds=ConfigurationIntervalSeconds,monitoring=active,pending=configurationDirty.Count>0,files=configurationDirty.OrderBy(x=>x).ToArray(),savedAt=configurationSavedAt,actor=configurationActor,
@@ -222,8 +291,11 @@ namespace TelemetryMonitor
         }
         private static void DeleteConfigurationManifest(string directory)
         {
-            string path=Path.Combine(directory,"pending.json");
-            if(File.Exists(path))File.Delete(path);
+            foreach(string name in new[]{"pending.json","baseline.json","pending.json.tmp","baseline.json.tmp"})
+            {
+                string path=Path.Combine(directory,name);
+                if(File.Exists(path))File.Delete(path);
+            }
         }
         private void RetireConfigurationEditor()
         {

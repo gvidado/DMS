@@ -8,6 +8,10 @@ namespace TelemetryMonitor
     internal sealed partial class HistoryStorage
     {
         private readonly CompactHistoryStore compactHistory=new CompactHistoryStore();
+        private readonly object compactOptionsGate=new object();
+        private Dictionary<string,CompactHistoryChoice[]> compactOptions;
+        private string compactOptionsRevision="";
+        private long compactOptionsGeneration=-1,compactOptionsAt;
 
         private object QueryCompact(HistoryStorageConfiguration settings, HistoryQuery query, bool includeColumns)
         {
@@ -52,15 +56,28 @@ namespace TelemetryMonitor
         internal object ReadHistoryOptions(bool refresh,bool legacy)
         {
             if(legacy)return QueryHistoryOptions(refresh);
-            long generation=System.Threading.Interlocked.Read(ref historyDefinitionGeneration);
-            var options=new Dictionary<string,Dictionary<string,CompactHistoryChoice>>(StringComparer.Ordinal);
-            compactHistory.Choices(root,ActiveHistorySettings,options);
-            var result=HistoryTimeMetadata();
-            foreach(var category in options)
-                result[category.Key]=category.Value.Values.OrderBy(choice=>choice.label,StringComparer.Ordinal).ToArray();
-            result["enabled"]=true;
-            result["definitionGeneration"]=generation;
-            return result;
+            lock(compactOptionsGate)
+            {
+                var settings=ActiveHistorySettings;
+                long generation=System.Threading.Interlocked.Read(ref historyDefinitionGeneration);
+                long now=System.Diagnostics.Stopwatch.GetTimestamp();
+                if(refresh||compactOptions==null||compactOptionsRevision!=settings.Revision||compactOptionsGeneration!=generation||
+                    now-compactOptionsAt>=30L*System.Diagnostics.Stopwatch.Frequency)
+                {
+                    var options=new Dictionary<string,Dictionary<string,CompactHistoryChoice>>(StringComparer.Ordinal);
+                    compactHistory.Choices(root,settings,options);
+                    compactOptions=options.ToDictionary(category=>category.Key,
+                        category=>category.Value.Values.OrderBy(choice=>choice.label,StringComparer.Ordinal).ToArray());
+                    compactOptionsRevision=settings.Revision;
+                    compactOptionsGeneration=generation;
+                    compactOptionsAt=now;
+                }
+                var result=HistoryTimeMetadata();
+                foreach(var category in compactOptions)result[category.Key]=category.Value;
+                result["enabled"]=true;
+                result["definitionGeneration"]=compactOptionsGeneration;
+                return result;
+            }
         }
 
         private void CompactExportRows(HistoryStorageConfiguration settings, HistoryQuery query, Action<Dictionary<string,object>> consume)
@@ -90,8 +107,10 @@ namespace TelemetryMonitor
             try
             {
                 var settings=ActiveHistorySettings;
-                var first=(Dictionary<string,object>)QueryCompact(settings,query,true);
-                var columns=(HistoryWideColumn[])first["columns"];
+                var definitions=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
+                using(var scan=compactHistory.Scan(root,settings,query,new CompactHistoryCursor(),definitions,true,columnsOnly:true).GetEnumerator())
+                    scan.MoveNext();
+                var columns=definitions.Values.OrderBy(field=>field.code,StringComparer.Ordinal).ToArray();
                 using(var workbook=new HistoryWorkbookWriter(output))
                 {
                     int blocks=Math.Max(1,(columns.Length+HistoryWorkbookWriter.ParametersPerSheet-1)/HistoryWorkbookWriter.ParametersPerSheet);

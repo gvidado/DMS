@@ -257,7 +257,7 @@ namespace TelemetryMonitor
                 maxProcessingDelayMs = Math.Max(maxProcessingDelayMs, processingDelayMs);
             }
             var historyRecord = BeginHistoryPacket(data, ip, simulated, sourcePort, stamp, destination);
-            HistoryValue[] historySamples = null;
+            Reading[] historySamples = null;
             int historySampleCount = 0;
             try
             {
@@ -450,7 +450,7 @@ namespace TelemetryMonitor
                     if (historyRecord != null && fields.Length > 0)
                     {
                         historyRecord.CompactFields = fields;
-                        historySamples = new HistoryValue[fields.Length];
+                        historySamples = new Reading[fields.Length];
                     }
                     string packetEventId = historyRecord == null ? Guid.NewGuid().ToString("N") : historyRecord.Id;
                     long displayRevision = fields.Length == 0 ? 0 : Interlocked.Increment(ref liveReadingRevision);
@@ -461,7 +461,7 @@ namespace TelemetryMonitor
                         Values[def.Id] = reading;
                         reading.SourceIP = ip; reading.SourcePort = sourcePort; reading.PacketEventId = packetEventId;
                         RecordEngineering(stream, reading, observed, dataTime, timeUtc);
-                        if (historySamples != null) historySamples[historySampleCount++] = HistorySample(reading);
+                        if (historySamples != null) historySamples[historySampleCount++] = reading;
                         if (reading.Status != "有效")
                         {
                             if (invalidFields == null) invalidFields = new List<string>();
@@ -530,32 +530,52 @@ namespace TelemetryMonitor
         internal sealed class LiveReadingCursor
         {
             internal long Revision, Generation;
+            internal List<string> Selection;
+            internal Settings Configuration;
+            internal string DecoderRevision, Mode;
+            internal string[] Status;
         }
 
         public object Snapshot(List<string> selected) { return Snapshot(selected, null); }
 
         internal object Snapshot(List<string> selected, LiveReadingCursor cursor)
         {
-            var rows = new LiveSnapshotRow[selected.Count];
+            var rows = new List<LiveSnapshotRow>();
             object snapshot;
             lock (Gate)
             {
                 EnsureRuntimeIndexes();
                 DateTime now = DateTime.UtcNow;
                 double dataNow = HistorySeconds();
+                string mode = Demo ? "demo" : Listening ? "live" : "stopped";
+                string revision = DecoderRevision;
+                bool partial = cursor != null && cursor.Selection != null && cursor.Generation == generation &&
+                    Object.ReferenceEquals(cursor.Configuration, Config) && cursor.DecoderRevision == revision && cursor.Mode == mode &&
+                    (Object.ReferenceEquals(cursor.Selection, selected) || cursor.Selection.SequenceEqual(selected));
+                if (cursor != null && !partial) cursor.Status = new string[selected.Count];
                 for (int i = 0; i < selected.Count; i++)
                 {
                     string id = selected[i];
-                    Reading v;
-                    if (!Values.TryGetValue(id, out v)) rows[i] = new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = Demo || (NativeDecoder ? ReadyFor(id) : Config.MappingConfirmed) ? "待接收" : "待核实", time = "—" };
-                    else rows[i] = SnapshotReading(v, dataNow, now);
+                    Reading value;
+                    bool received = Values.TryGetValue(id, out value);
+                    string status = received ? (mode == "stopped" ? "已停止" : DisplayReadingStatus(value, dataNow, now)) :
+                        (Demo || (NativeDecoder ? ReadyFor(id) : Config.MappingConfirmed) ? "待接收" : "待核实");
+                    if (partial && cursor.Status[i] == status && (!received || value.DisplayRevision <= cursor.Revision)) continue;
+                    if (cursor != null) cursor.Status[i] = status;
+                    rows.Add(received ? new LiveSnapshotRow { id = id, value = value.Value, raw = value.Raw,
+                        hexSource = value.HexSource, status = status, ReceivedAt = value.Time, sequence = value.Sequence } :
+                        new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = status, time = "—" });
                 }
                 if (cursor != null)
                 {
                     cursor.Revision = liveReadingRevision;
                     cursor.Generation = generation;
+                    cursor.Selection = selected;
+                    cursor.Configuration = Config;
+                    cursor.Mode = mode;
+                    cursor.DecoderRevision = revision;
                 }
-                snapshot = new { mode = Demo ? "demo" : Listening ? "live" : "stopped", serverTime = BeijingTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                snapshot = new { mode, partialRows = partial, serverTime = BeijingTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                     monitoringState = stoppingTogether ? "stopping" : Listening ? "running" : "stopped", received = Received, accepted = Accepted, invalid = Invalid, duplicates = Duplicates, lost = Lost, outOfOrder = OutOfOrder, filtered = Filtered, bytes = Bytes, sendMonitor = Outgoing.Info(),
                     elapsed = started == DateTime.MinValue ? 0 : (now - started).TotalSeconds, error = Error, packet = packetInfo, rows = rows,
                     processingDelayMs=Math.Round(processingDelayMs,3),maxProcessingDelayMs=Math.Round(maxProcessingDelayMs,3),
@@ -564,7 +584,7 @@ namespace TelemetryMonitor
                         alarm = s.OfflineLatched || s.LossLatched, lastTime = s.LastValid == DateTime.MinValue ? "—" : BeijingTime.Format(s.LastValid,"HH:mm:ss.fff") }).ToArray(),
                     events = events.Reverse().Take(30).ToArray(), profile = NativeDecoder ? "自定义SPP包" : Config.Profile, port = Config.UdpPort,
                     mappingReady = runtimeMappingReady,
-                    activeParameters = runtimeActiveParameters, decoderRevision = DecoderRevision, nativeDecoder = NativeDecoder,
+                    activeParameters = runtimeActiveParameters, decoderRevision = revision, nativeDecoder = NativeDecoder,
                     multicastGroup = Config.MulticastGroup, multicastInterfaces = Listening ? multicastInterfaces.ToArray() : new string[0],
                     packetStatistics = PacketStatisticsSnapshot(), packetStatisticsMode = packetStatisticsMode,
                     packetStatisticsStartedAt = packetStatisticsMode == "" ? "" : BeijingTime.Format(started,"yyyy-MM-dd HH:mm:ss"),
@@ -575,37 +595,6 @@ namespace TelemetryMonitor
             }
             FormatSnapshotTimes(rows);
             return snapshot;
-        }
-
-        // Skip the monitor lock when no frames containing decoded parameters have arrived.
-        internal object LatestReadingUpdates(List<string> selected, LiveReadingCursor cursor)
-        {
-            if (Interlocked.Read(ref liveReadingRevision) == cursor.Revision) return null;
-            var rows = new List<LiveSnapshotRow>();
-            lock (Gate)
-            {
-                // The following full snapshot reestablishes state after a restart or configuration change.
-                if (generation != cursor.Generation || (!Listening && !Demo)) return null;
-                DateTime now = DateTime.UtcNow;
-                double dataNow = HistorySeconds();
-                foreach (string id in selected)
-                {
-                    Reading reading;
-                    if (Values.TryGetValue(id, out reading) && reading.DisplayRevision > cursor.Revision)
-                        rows.Add(SnapshotReading(reading, dataNow, now));
-                }
-                cursor.Revision = liveReadingRevision;
-            }
-            if (rows.Count == 0) return null;
-            FormatSnapshotTimes(rows);
-            return rows;
-        }
-
-        private LiveSnapshotRow SnapshotReading(Reading reading, double dataNow, DateTime now)
-        {
-            return new LiveSnapshotRow { id = reading.Id, value = reading.Value, raw = reading.Raw, hexSource = reading.HexSource,
-                status = (!Listening && !Demo) ? "已停止" : DisplayReadingStatus(reading, dataNow, now),
-                ReceivedAt = reading.Time, sequence = reading.Sequence };
         }
 
         private static void FormatSnapshotTimes(IEnumerable<LiveSnapshotRow> rows)

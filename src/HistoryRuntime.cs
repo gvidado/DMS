@@ -47,15 +47,13 @@ namespace TelemetryMonitor
             Buffer.BlockCopy(data,offset,record.PayloadBytes,0,length);
             record.EstimatedBytes+=length;
         }
-        private static HistoryValue HistorySample(Reading reading)
-        {return new HistoryValue{Value=reading.EngineeringText,ValueKind=reading.EngineeringKind,Quality=reading.Status};}
-        private void FinishHistoryPacket(HistoryRecord record,HistoryValue[] samples,int count)
+        private void FinishHistoryPacket(HistoryRecord record,Reading[] samples,int count)
         {
             if(record==null||(!CompactHistoryStore.CompletePacket(record)&&count==0))return;
             if(count>0)
             {
                 if(samples.Length!=count)Array.Resize(ref samples,count);
-                record.Samples=samples;
+                record.CompactReadings=samples;
                 record.EstimatedBytes+=count*120;
             }
             History.Enqueue(record);

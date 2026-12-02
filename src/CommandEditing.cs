@@ -49,6 +49,13 @@ namespace TelemetryMonitor
         internal static void Commit(string directory,List<CommandEditFile> files)
         {
             if(Pending(directory))throw new InvalidOperationException("存在未完成的指令编辑，请重启服务器完成恢复");
+            if(files.Count==1)
+            {
+                var file=files[0];string path=Path.Combine(directory,file.Name);
+                if(Read(path)!=file.Before)throw new InvalidOperationException(file.Name+"已变化，请刷新后重试");
+                Write(path,file.After);
+                return;
+            }
             foreach(var file in files)if(Read(Path.Combine(directory,file.Name))!=file.Before)throw new InvalidOperationException(file.Name+"已变化，请刷新后重试");
             Write(Path.Combine(directory,Journal),Convert.ToBase64String(new UTF8Encoding(false).GetBytes(Serializer().Serialize(files))));
             try

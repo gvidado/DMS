@@ -45,27 +45,20 @@ namespace TelemetryMonitor
                 catch (ObjectDisposedException) { return; }
             }
         }
-        private void WriteLiveEvents(HttpListenerResponse response, Session session, bool separateReadings)
+        private const int DisplayRefreshMilliseconds = 160;
+        private void WriteLiveEvents(HttpListenerResponse response, Session session, bool compact)
         {
-            var cursor = separateReadings ? new Monitor.LiveReadingCursor() : null;
+            var cursor = compact ? new Monitor.LiveReadingCursor() : null;
             var clock = Stopwatch.StartNew();
-            List<string> selected = null;
-            long nextSnapshot = 0;
+            long next = 0;
             while (running && auth.Find(session.Token) != null)
             {
-                long tick = clock.ElapsedMilliseconds;
-                if (tick >= nextSnapshot || !separateReadings)
-                {
-                    selected = auth.ResolveSelection(session, liveMonitor.Catalog);
-                    WriteLiveEvent(response, "", liveMonitor.Snapshot(selected, cursor));
-                    nextSnapshot = tick + 250;
-                }
-                else
-                {
-                    object updates = liveMonitor.LatestReadingUpdates(selected, cursor);
-                    if (updates != null) WriteLiveEvent(response, "event: readings\n", updates);
-                }
-                Thread.Sleep(separateReadings || liveMonitor.Demo ? 50 : 250);
+                var selected = auth.ResolveSelection(session, liveMonitor.Catalog);
+                WriteLiveEvent(response, "", liveMonitor.Snapshot(selected, cursor));
+                next += DisplayRefreshMilliseconds;
+                long now = clock.ElapsedMilliseconds;
+                if (next <= now) next = now + DisplayRefreshMilliseconds;
+                Thread.Sleep((int)(next - now));
             }
         }
 
@@ -147,7 +140,7 @@ namespace TelemetryMonitor
                 if (session == null) { Json(res, new { error = "请先登录" }, 401); return; }
                 if (req.HttpMethod == "POST" && !auth.CheckCsrf(session, req.Headers["X-CSRF-Token"]))
                 { Json(res, new { error = "会话校验失败，请刷新页面" }, 403); return; }
-                if(HandleConfigurationSchedule(ctx,session))return;
+                if(HandleConfigurationSchedule(ctx,session)||HandleIdleListenerSettings(ctx,session))return;
                 configurationScope=EnterConfigurationRequest(ctx);
                 if (HandleDshPlugin(ctx, session)) return;
                 if (path == "/api/auth/logout" && req.HttpMethod == "POST")
@@ -198,7 +191,7 @@ namespace TelemetryMonitor
                     try
                     {
                         res.ContentType = "text/event-stream; charset=utf-8"; res.SendChunked = true; res.KeepAlive = true;
-                        WriteLiveEvents(res, session, Query(req, "readings") == "1");
+                        WriteLiveEvents(res, session, Query(req, "compact") == "1");
                     }
                     finally { auth.CloseStream(session); }
                     return;

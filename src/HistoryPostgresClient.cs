@@ -22,15 +22,16 @@ namespace TelemetryMonitor
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQerrorMessage(IntPtr conn);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern void PQfinish(IntPtr conn);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQexec(IntPtr conn,IntPtr query);
-        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQexecParams(IntPtr conn,IntPtr query,int count,IntPtr types,IntPtr[] values,IntPtr lengths,IntPtr formats,int resultFormat);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQexecParams(IntPtr conn,IntPtr query,int count,IntPtr types,IntPtr[] values,int[] lengths,int[] formats,int resultFormat);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQsendQuery(IntPtr conn,IntPtr query);
-        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQsendQueryParams(IntPtr conn,IntPtr query,int count,IntPtr types,IntPtr[] values,IntPtr lengths,IntPtr formats,int resultFormat);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQsendQueryParams(IntPtr conn,IntPtr query,int count,IntPtr types,IntPtr[] values,int[] lengths,int[] formats,int resultFormat);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQgetResult(IntPtr conn);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQresultStatus(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQntuples(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQnfields(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQfname(IntPtr result,int column);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQgetvalue(IntPtr result,int row,int column);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQgetlength(IntPtr result,int row,int column);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQgetisnull(IntPtr result,int row,int column);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQresultErrorMessage(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern void PQclear(IntPtr result);
@@ -63,11 +64,23 @@ namespace TelemetryMonitor
             finally{foreach(var p in allocated)Marshal.FreeHGlobal(p);}
         }
         internal List<Dictionary<string,string>> Query(string sql,params string[] arguments)
+        { return Execute(sql,arguments); }
+
+        internal List<Dictionary<string,string>> Execute(string sql,object[] arguments)
         {
             var values=new IntPtr[arguments.Length];IntPtr query=Utf8(sql),result=IntPtr.Zero;
             try
             {
-                for(int i=0;i<arguments.Length;i++)values[i]=Utf8(arguments[i]);
+                int[] lengths=null,formats=null;
+                for(int i=0;i<arguments.Length;i++)
+                {
+                    var bytes=arguments[i] as byte[];
+                    if(bytes==null){values[i]=Utf8((string)arguments[i]);continue;}
+                    if(lengths==null){lengths=new int[arguments.Length];formats=new int[arguments.Length];}
+                    lengths[i]=bytes.Length;formats[i]=1;
+                    values[i]=Marshal.AllocHGlobal(Math.Max(1,bytes.Length));
+                    Marshal.Copy(bytes,0,values[i],bytes.Length);
+                }
                 if(cancellation!=IntPtr.Zero)
                 {
                     // Publish the command before cancellation can be sent. Waiting for its result
@@ -75,17 +88,25 @@ namespace TelemetryMonitor
                     lock(cancellationGate)
                     {
                         if(cancellationRequested)throw new OperationCanceledException("历史维护已停止");
-                        int sent=arguments.Length==0?PQsendQuery(connection,query):PQsendQueryParams(connection,query,arguments.Length,IntPtr.Zero,values,IntPtr.Zero,IntPtr.Zero,0);
+                        int sent=arguments.Length==0?PQsendQuery(connection,query):PQsendQueryParams(connection,query,arguments.Length,IntPtr.Zero,values,lengths,formats,0);
                         if(sent!=1)throw new InvalidOperationException("数据库操作失败："+Read(PQerrorMessage(connection)).Trim());
                     }
                     result=PQgetResult(connection);
                 }
-                else result=arguments.Length==0?PQexec(connection,query):PQexecParams(connection,query,arguments.Length,IntPtr.Zero,values,IntPtr.Zero,IntPtr.Zero,0);
+                else result=arguments.Length==0?PQexec(connection,query):PQexecParams(connection,query,arguments.Length,IntPtr.Zero,values,lengths,formats,0);
                 int status=result==IntPtr.Zero?-1:PQresultStatus(result);if(status!=1&&status!=2)throw new InvalidOperationException("数据库操作失败："+(result==IntPtr.Zero?Read(PQerrorMessage(connection)):Read(PQresultErrorMessage(result))).Trim());
                 var rows=new List<Dictionary<string,string>>();int columns=PQnfields(result);var names=new string[columns];for(int c=0;c<columns;c++)names[c]=Read(PQfname(result,c));
-                for(int r=0;r<PQntuples(result);r++){var row=new Dictionary<string,string>();for(int c=0;c<columns;c++)row[names[c]]=PQgetisnull(result,r,c)!=0?null:Read(PQgetvalue(result,r,c));rows.Add(row);}return rows;
+                for(int r=0;r<PQntuples(result);r++){var row=new Dictionary<string,string>();for(int c=0;c<columns;c++)row[names[c]]=PQgetisnull(result,r,c)!=0?null:ReadValue(result,r,c);rows.Add(row);}return rows;
             }
             finally{if(result!=IntPtr.Zero){PQclear(result);if(cancellation!=IntPtr.Zero){IntPtr rest;while((rest=PQgetResult(connection))!=IntPtr.Zero)PQclear(rest);}}Marshal.FreeHGlobal(query);foreach(var p in values)if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
+        }
+        private static string ReadValue(IntPtr result,int row,int column)
+        {
+            int length=PQgetlength(result,row,column);
+            if(length==0)return "";
+            var bytes=new byte[length];
+            Marshal.Copy(PQgetvalue(result,row,column),bytes,0,length);
+            return Encoding.UTF8.GetString(bytes);
         }
         // Uses a separate libpq cancellation connection. The query's owning thread still
         // performs PQclear/PQfinish after PQexec returns; another thread never frees it.

@@ -130,7 +130,8 @@ window.ParameterDisplayUI = (() => {
     if(app.state&&!app.connected)status='连接中断';
     const valid=p&&isActive(p);return{p,r,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':''};
   }
-  let latestRows=new Map();
+  let latestRows=new Map(),lastConnected=null;
+  const entriesByParameter=new WeakMap();
   function updateCell(entry){
     const {p,r,status,value,time,hex}=reading(entry.id);
     setNode(entry.value,value);if(entry.hex)setNode(entry.hex,hex?'HEX '+hex:'');if(entry.time)setNode(entry.time,time);
@@ -209,16 +210,16 @@ window.ParameterDisplayUI = (() => {
   function endDrag(e){if(!drag||drag.target!==e.currentTarget)return;try{e.currentTarget.releasePointerCapture(e.pointerId);}catch{}drag=null;setBusy();}
   function draw(canvas,screen,editable){
     if(!editable){for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();}
-    const registry=editable?editorCells:cells;registry.clear();canvas.replaceChildren();
+    const registry=editable?editorCells:cells;registry.clear();entriesByParameter.delete(registry);canvas.replaceChildren();
     if(!screen)return;
     for(const b of screen.Boxes){const entries=[];canvas.append(boxElement(b,editable,entries));registry.set(b.Id,entries);}
     if(!screen.Boxes.length)canvas.append(element('p','pd-empty',editable?'点击“＋参数框”开始配置':'本画面暂无参数框，请在系统配置的“参数显示配置”中添加。'));
     canvasSize(canvas,screen);if(editable)refreshSelection();
   }
-  function renderMonitor(){
+  function renderMonitor(refresh=true){
     if(!saved)return;const screen=activeScreen(),stamp=saved.Revision;
-    if(stamp!==monitorStamp||monitorCatalog!==app.catalog||monitorScreen!==screen){loadPositions();rememberPosition(true);restoringPosition=true;monitorStamp=stamp;monitorCatalog=app.catalog;monitorScreen=screen;const tabs=$('pd-screen-tabs');tabs.replaceChildren();for(const s of saved.Screens){const button=element('button','pd-screen-button'+(s.Id===screen.Id?' active':''),s.Name);button.type='button';button.dataset.screenId=s.Id;button.setAttribute('aria-pressed',String(s.Id===screen.Id));button.addEventListener('click',()=>{rememberPosition(true);screenId=s.Id;try{localStorage.setItem(key(),s.Id);}catch{}monitorStamp='';renderMonitor();viewportSize();});tabs.append(button);}draw($('pd-monitor-canvas'),screen,false);restorePosition();}
-    for(const entries of cells.values())for(const entry of entries)if(!entry.tracked||entry.visible!==false)updateCell(entry);scheduleViewportSize();
+    if(stamp!==monitorStamp||monitorCatalog!==app.catalog||monitorScreen!==screen){loadPositions();rememberPosition(true);restoringPosition=true;monitorStamp=stamp;monitorCatalog=app.catalog;monitorScreen=screen;const tabs=$('pd-screen-tabs');tabs.replaceChildren();for(const s of saved.Screens){const button=element('button','pd-screen-button'+(s.Id===screen.Id?' active':''),s.Name);button.type='button';button.dataset.screenId=s.Id;button.setAttribute('aria-pressed',String(s.Id===screen.Id));button.addEventListener('click',()=>{rememberPosition(true);screenId=s.Id;try{localStorage.setItem(key(),s.Id);}catch{}monitorStamp='';renderMonitor();viewportSize();});tabs.append(button);}draw($('pd-monitor-canvas'),screen,false);restorePosition();refresh=true;}
+    if(refresh){for(const entries of cells.values())for(const entry of entries)if(!entry.tracked||entry.visible!==false)updateCell(entry);scheduleViewportSize();}
   }
   function renderEditor(){
     if(!draft)return;$('pd-edit-screen').replaceChildren(...draft.Screens.map(s=>new Option(s.Name,s.Id)));$('pd-edit-screen').value=editingId;$('pd-screen-name').value=currentScreen().Name;
@@ -317,20 +318,32 @@ window.ParameterDisplayUI = (() => {
     if(document.hidden)return;
     const registry=app.view==='parameters'?cells:app.view==='parameter-displays'?editorCells:null;
     if(!registry)return;
-    const changed=new Set(rows.map(row=>row.id));
-    for(const entries of registry.values())for(const entry of entries)
-      if(changed.has(entry.id)&&(!entry.tracked||entry.visible!==false))updateCell(entry);
+    let index=entriesByParameter.get(registry);
+    if(!index){
+      index=new Map();
+      for(const entries of registry.values())for(const entry of entries){
+        let duplicates=index.get(entry.id);
+        if(!duplicates)index.set(entry.id,duplicates=[]);
+        duplicates.push(entry);
+      }
+      entriesByParameter.set(registry,index);
+    }
+    for(const row of rows)for(const entry of index.get(row.id)||[])
+      if(!entry.tracked||entry.visible!==false)updateCell(entry);
   }
-  function render(){
-    const rows=app.state?.rows;if(rows!==lastRows){lastRows=rows;latestRows=new Map((rows||[]).map(r=>[r.id,r]));}
-    if(app.view==='parameters')renderMonitor();
+  function render(force=false){
+    const rows=app.state?.rows;
+    const refresh=force||rows!==lastRows||app.connected!==lastConnected;
+    lastConnected=app.connected;
+    if(rows!==lastRows){lastRows=rows;latestRows=new Map((rows||[]).map(r=>[r.id,r]));}
+    if(app.view==='parameters')renderMonitor(refresh);
     if(app.view==='parameter-displays'){
       if(!editorStamp||editorCatalog!==app.catalog)renderEditor();
-      for(const entries of editorCells.values())for(const entry of entries)updateCell(entry);
+      if(refresh)for(const entries of editorCells.values())for(const entry of entries)updateCell(entry);
     }poll();
   }
   function activate(view){if(view==='parameters'){renderMonitor();restorePosition();}if(view==='parameter-displays')renderEditor();scheduleViewportSize();}
-  function reset(){rememberPosition(true);persistPositions();for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();if(viewportFrame)cancelAnimationFrame(viewportFrame);if(positionFrame)cancelAnimationFrame(positionFrame);if(restoreFrame)cancelAnimationFrame(restoreFrame);viewportFrame=positionFrame=restoreFrame=0;restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows=new Map();epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;cells.clear();editorCells.clear();$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();}
+  function reset(){rememberPosition(true);persistPositions();for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();if(viewportFrame)cancelAnimationFrame(viewportFrame);if(positionFrame)cancelAnimationFrame(positionFrame);if(restoreFrame)cancelAnimationFrame(restoreFrame);viewportFrame=positionFrame=restoreFrame=0;restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows=new Map();epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;cells.clear();editorCells.clear();entriesByParameter.delete(cells);entriesByParameter.delete(editorCells);$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();}
   window.addEventListener('resize',scheduleViewportSize);
   window.addEventListener('beforeunload',event=>{rememberPosition(true);persistPositions();if(app.user&&dirty){event.preventDefault();event.returnValue='';}});
   window.addEventListener('pagehide',()=>{rememberPosition(true);persistPositions();});

@@ -26,11 +26,11 @@ namespace TelemetryMonitor
 
         // Configuration writers are serialized by the server. Published definitions can
         // be compared without keeping reception and live judgment behind Monitor.Gate.
-        internal RuntimeConfigurationChange PrepareRuntimeConfiguration(Monitor incoming,string[] changedFiles)
+        internal RuntimeConfigurationChange PrepareRuntimeConfiguration(Monitor incoming,string[] changedFiles,Settings receiverSettings=null)
         {
             var change=new RuntimeConfigurationChange();
             change.CatalogChanged=changedFiles.Contains("decoder.json")||changedFiles.Contains("parameters.json");
-            bool settingsChanged=changedFiles.Contains("server.json")&&DecodeSettingsKey(Config)!=DecodeSettingsKey(incoming.Config);
+            bool settingsChanged=changedFiles.Contains("server.json")&&DecodeSettingsKey(Config)!=DecodeSettingsKey(receiverSettings??incoming.Config);
             change.DecoderChanged=change.CatalogChanged||settingsChanged;
             change.RulesChanged=changedFiles.Contains("continuous-rules.json");
             // A saved group only changes how sequence definitions are listed.
@@ -100,12 +100,12 @@ namespace TelemetryMonitor
                 {using(var writer=new StreamWriter(file,new UTF8Encoding(false),65536,true)){writer.WriteLine(line);writer.Flush();}file.Flush(true);}
             }
         }
-        internal void AdoptRuntimeConfiguration(Monitor incoming,RuntimeConfigurationChange change,string sendRevision,string[] changedFiles)
+        internal void AdoptRuntimeConfiguration(Monitor incoming,RuntimeConfigurationChange change,string sendRevision,string[] changedFiles,Settings receiverSettings=null)
         {
             lock(Gate)
             {
                 // Transfer validated models from the retired editor; its disposal does not clear configuration models.
-                if(changedFiles.Contains("server.json"))Config=incoming.Config;
+                if(changedFiles.Contains("server.json"))Config=receiverSettings??incoming.Config;
                 if(change.CatalogChanged){decoder=incoming.decoder;Catalog=incoming.Catalog;}
                 if(change.DecoderChanged)legacyRevision=Guid.NewGuid().ToString("N");
                 foreach(string id in change.ChangedParameters.Keys){Values.Remove(id);foreach(var source in engineeringHistory.Values)source.Remove(id);}

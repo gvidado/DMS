@@ -114,10 +114,10 @@ namespace TelemetryMonitor
         private static bool ParameterMatches(HistoryQuery query,string[] definition)
         {return Includes(query.Selection("namespace"),Stream(definition[0]))&&Includes(query.Selection("parameter"),definition[0],definition[1],true);}
 
-        private static Dictionary<long, string[][]> ReadLayouts(HistoryPostgresClient database)
+        private static Dictionary<long, string[][]> ReadLayouts(HistoryReader database)
         {
-            return database.Query("SELECT id,fields FROM " + Schema + "layouts")
-                .ToDictionary(row => Number(row, "id"), row => Decode<string[][]>(ReadBytes(row["fields"])));
+            return database.Query("SELECT id,pg_catalog.encode(fields,'base64') AS fields FROM " + Schema + "layouts")
+                .ToDictionary(row => Number(row, "id"), row => Decode<string[][]>(Convert.FromBase64String(row["fields"])));
         }
 
         private static long Number(Dictionary<string, string> row, string field)
@@ -167,7 +167,7 @@ namespace TelemetryMonitor
 
         private static Dictionary<string, object> ParameterRow(Dictionary<string, string> record, string[][] definitions, int[] indices, HistorySelection quality)
         {
-            var stored = Decode<string[][]>(ReadBytes(record["data"]));
+            var stored = Decode<string[][]>(Convert.FromBase64String(record["data"]));
             var values = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (int i in indices)
             {
@@ -187,13 +187,13 @@ namespace TelemetryMonitor
         }
 
         internal IEnumerable<CompactHistoryHit> Scan(string root, HistoryStorageConfiguration settings, HistoryQuery query,
-            CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false, Action check = null)
+            CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false, Action check = null, bool columnsOnly = false)
         {
             if (!settings.CanQuery) yield break;
-            using (var database = new HistoryPostgresClient(root, settings))
+            using (var database = OpenReader(root, settings))
             {
-                if (!HasTables(database)) yield break;
-                database.Query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+                if (!database.HasTables()) yield break;
+                database.BeginSnapshot();
                 string type = query.Type;
                 bool parameters = type == "wide";
                 var layouts = parameters ? ReadLayouts(database) : null;
@@ -215,11 +215,12 @@ namespace TelemetryMonitor
                     if (mapping.Count == 0) yield break;
                 }
 
+                if (columnsOnly) yield break;
                 long lower = query.AllTime ? 0 : TimeBound(query.Start);
                 long upper = query.AllTime ? DateTime.MaxValue.Ticks : TimeBound(query.End);
                 var args = new List<string> { SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(upper),
                     SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(lower > cursor.Ticks ? 0 : cursor.Id) };
-                string sql = "SELECT " + Fields(type) + (parameters ? ",data" : "") + " FROM " + Schema + Table(type) +
+                string sql = "SELECT " + Fields(type) + (parameters ? ",pg_catalog.encode(data,'base64') AS data" : "") + " FROM " + Schema + Table(type) +
                     " WHERE ticks BETWEEN $1 AND $2 AND (ticks,id) > ($3,$4)";
                 sql += MatchList(args, query.Selection("source"), "source");
                 if (!parameters) sql += MatchList(args, query.Selection("destination"), "destination");
@@ -231,15 +232,16 @@ namespace TelemetryMonitor
                     args.Add("{" + String.Join(",", mapping.Keys.Select(SqlNumber)) + "}");
                     sql += " AND layout=ANY($" + SqlNumber(args.Count) + "::bigint[])";
                 }
-                sql += " ORDER BY ticks,id LIMIT 256";
+                sql += " ORDER BY ticks,id LIMIT ";
 
                 var quality = query.Selection("quality");
                 var wanted = query.Selection("command");
                 int count = 0;
+                int batchSize = unlimited ? 256 : Math.Min(256, Math.Max(32, query.Size + 1));
                 while (unlimited || count <= query.Size)
                 {
                     if (check != null) check();
-                    var records = database.Query(sql, args.ToArray());
+                    var records = database.Query(sql + SqlNumber(batchSize), args.ToArray());
                     foreach (var record in records)
                     {
                         if (check != null) check();
@@ -267,7 +269,8 @@ namespace TelemetryMonitor
                         yield return new CompactHistoryHit { Id = Number(record, "id"), Ticks = Number(record, "ticks"), Row = row };
                         if (!unlimited && ++count > query.Size) yield break;
                     }
-                    if (records.Count < 256) yield break;
+                    if (records.Count < batchSize) yield break;
+                    batchSize = 256;
                 }
             }
         }
@@ -281,15 +284,15 @@ namespace TelemetryMonitor
                 throw new ArgumentException("历史记录编号无效，请重新查询");
             if (!settings.CanQuery) throw new InvalidOperationException("历史数据库未配置");
             string type = parts[0]; bool packet = type == "packets";
-            using (var database = new HistoryPostgresClient(root, settings))
+            using (var database = OpenReader(root, settings))
             {
-                if (!HasTables(database)) throw new ArgumentException("历史记录不存在");
-                var records = database.Query("SELECT " + Fields(type) + (packet ? ",data" : "") + " FROM " + Schema + Table(type) +
+                if (!database.HasTables()) throw new ArgumentException("历史记录不存在");
+                var records = database.Query("SELECT " + Fields(type) + (packet ? ",pg_catalog.encode(data,'base64') AS data" : "") + " FROM " + Schema + Table(type) +
                     " WHERE ticks=$1 AND id=$2", SqlNumber(ticks), SqlNumber(id));
                 if (records.Count == 0) throw new ArgumentException("历史记录不存在");
                 var record = records[0];
                 var row = packet ? PacketRow(record) : CommandRow(record, HistoryJson.Decode<string[]>(record["codes"]), HistoryJson.Decode<string[]>(record["names"]));
-                string hex = packet ? BitConverter.ToString(Unpack(ReadBytes(record["data"]))).Replace('-', ' ') : "";
+                string hex = packet ? BitConverter.ToString(Unpack(Convert.FromBase64String(record["data"]))).Replace('-', ' ') : "";
                 return new { time = row["time"], eventTimeSource = row["eventTimeSource"], sppHex = hex, udpHex = "", recordJson = HistoryJson.Encode(row) };
             }
         }
@@ -297,9 +300,9 @@ namespace TelemetryMonitor
         internal void Choices(string root, HistoryStorageConfiguration settings, Dictionary<string, Dictionary<string, CompactHistoryChoice>> options)
         {
             if (!settings.CanQuery) return;
-            using (var database = new HistoryPostgresClient(root, settings))
+            using (var database = OpenReader(root, settings))
             {
-                if (!HasTables(database)) return;
+                if (!database.HasTables()) return;
                 foreach (var row in database.Query("SELECT kind,value,label FROM " + Schema + "choices"))
                     AddChoice(options, row["kind"], new CompactHistoryChoice { value = row["value"], label = row["label"], name = row["label"] });
                 foreach (var group in ReadLayouts(database).Values)

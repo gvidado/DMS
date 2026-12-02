@@ -52,6 +52,7 @@ namespace TelemetryMonitor
         internal int EstimatedBytes=1024;
         internal byte[] PayloadBytes;
         internal Parameter[] CompactFields;
+        internal Reading[] CompactReadings;
         internal string[] CompactCommandCodes,CompactCommandNames;
     }
     internal sealed class HistoryValue

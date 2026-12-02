@@ -7,6 +7,13 @@ window.RealtimeUI={start(user){
   function deliver(state){
     if(!alive()||!state||!Array.isArray(state.rows))return;
     clearWatchdog();
+    if(state.partialRows){
+      if(!app.state?.rows)return;
+      const updates=state.rows;
+      state.rows=app.state.rows;app.state=state;setConnection(true);
+      if(updates.length)window.ParameterDisplayUI?.applyReadings(updates);
+      renderState();return;
+    }
     if(!app.selectionSaving){const selected=state.rows.map(row=>row.id),current=new Set(user.selected);if(selected.length!==current.size||selected.some(id=>!current.has(id))){user.selected=selected;if(!$('parameter-dialog').open)app.selection=new Set(selected);}}
     app.state=state;setConnection(true);renderState();
   }
@@ -21,7 +28,7 @@ window.RealtimeUI={start(user){
     try{deliver(await api('state'));}catch{if(alive()){setConnection(false);checkAuth();}}
     finally{
       polling=false;
-      const cadence=document.hidden?2000:app.view==='parameters'&&app.state?.mode!=='stopped'?100:250;
+      const cadence=document.hidden?2000:160;
       if(alive()&&fallback)pollTimer=setTimeout(poll,Math.max(25,cadence-(performance.now()-started)));
     }
   }
@@ -39,12 +46,12 @@ window.RealtimeUI={start(user){
   }
   if(typeof SharedWorker==='function'){
     try{
-      worker=new SharedWorker('/realtime-worker.js',{name:'telemetry-realtime-v2'});port=worker.port;port.onmessage=workerMessage;port.onmessageerror=startPolling;
+      worker=new SharedWorker('/realtime-worker.js',{name:'telemetry-realtime-v3'});port=worker.port;port.onmessage=workerMessage;port.onmessageerror=startPolling;
       worker.onerror=event=>{event.preventDefault();startPolling();};port.start();port.postMessage({type:'subscribe',session:user.csrf});
       heartbeat=setInterval(()=>{if(alive()&&port)port.postMessage({type:'ping',session:user.csrf});},20000);watchdog=setTimeout(startPolling,4000);
     }catch{startPolling();}
   }else startPolling();
-  function visibility(){if(!alive())return;if(fallback&&!polling){clearTimeout(pollTimer);poll();}else if(port)port.postMessage({type:'ping',session:user.csrf});checkAuth();}
+  function visibility(){if(!alive())return;if(!document.hidden)window.ParameterDisplayUI?.render(true);if(fallback&&!polling){clearTimeout(pollTimer);poll();}else if(port)port.postMessage({type:'ping',session:user.csrf});checkAuth();}
   function close(){if(!active)return;active=false;clearWatchdog();clearTimeout(pollTimer);stopWorker();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',close);}
   document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',close);
   return {close};

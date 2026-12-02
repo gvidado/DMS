@@ -121,11 +121,11 @@ window.HistoryUI=(()=>{
   function values(){
     return {type,allTime:allTime(),start:h('history-start').value,end:h('history-end').value,...chooser.values()};
   }
-  async function loadOptions(){
+  async function loadOptions(refresh=false){
     const expected=++optionsGeneration;
     h('history-options-refresh').disabled=true;
     try{
-      const data=await api('history/options');
+      const data=await api('history/options'+(refresh?'?refresh=true':''));
       if(expected!==optionsGeneration)return;
       updateClock(data);chooser.update(data);curveOptions=data;lastOptions=data.definitionGeneration;
       if(!timeEdited&&!allTime()){h('history-start').value=inputTime(now()-3600000);h('history-end').value=inputTime(now());}
@@ -252,7 +252,7 @@ window.HistoryUI=(()=>{
   });
   h('history-config-reload').addEventListener('click',loadConfig);
   h('history-query-form').addEventListener('submit',event=>{event.preventDefault();clearPage();search(true);});
-  h('history-options-refresh').addEventListener('click',loadOptions);
+  h('history-options-refresh').addEventListener('click',()=>loadOptions(true));
   h('history-reset').addEventListener('click',()=>{resetFilters();controls();search();});
   h('history-all-time').addEventListener('change',()=>{setInputs();clearPage();controls();});
   for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();});

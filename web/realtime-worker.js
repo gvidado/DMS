@@ -6,9 +6,20 @@ function broadcast(message){for(const port of clients.keys())send(port,message);
 function stop(){if(stream)stream.close();stream=null;latest=null;updates.clear();connected=false;}
 function connect(){
   if(stream||!clients.size)return;
-  const source=new EventSource('/api/events?readings=1');stream=source;
+  const source=new EventSource('/api/events?compact=1');stream=source;
   source.onopen=()=>{if(stream!==source)return;connected=true;broadcast({type:'connection',connected:true});};
-  source.onmessage=event=>{if(stream!==source)return;try{latest=JSON.parse(event.data);updates.clear();connected=true;broadcast({type:'state',state:latest});}catch{}};
+  source.onmessage=event=>{
+    if(stream!==source)return;
+    try{
+      const state=JSON.parse(event.data);
+      if(state.partialRows){
+        if(!latest)return;
+        for(const row of state.rows)updates.set(row.id,row);
+        latest={...state,partialRows:false,rows:latest.rows};
+      }else{latest=state;updates.clear();}
+      connected=true;broadcast({type:'state',state});
+    }catch{}
+  };
   source.addEventListener('readings',event=>{
     if(stream!==source||!latest)return;
     try{const rows=JSON.parse(event.data);for(const row of rows)updates.set(row.id,row);broadcast({type:'readings',rows});}catch{}
@@ -24,7 +35,7 @@ self.onconnect=event=>{
     const key=String(message.session||'');if(!key)return;
     if(session&&session!==key){stop();broadcast({type:'reauth'});}
     session=key;const added=!clients.has(port);clients.set(port,Date.now());
-    if(added||message.type==='subscribe'){send(port,{type:'connection',connected});if(latest){send(port,{type:'state',state:latest});if(updates.size)send(port,{type:'readings',rows:Array.from(updates.values())});}}
+    if(added||message.type==='subscribe'){send(port,{type:'connection',connected});if(latest)send(port,{type:'state',state:{...latest,rows:latest.rows.map(row=>updates.get(row.id)||row)}});}
     connect();
   };
   port.onmessageerror=()=>{clients.delete(port);if(!clients.size)stop();};

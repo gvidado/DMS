@@ -11,6 +11,7 @@ namespace TelemetryMonitor
     internal sealed partial class CompactHistoryStore : IDisposable
     {
         private const string Schema = "td_history_compact.";
+        private const string TableAvailabilitySql = "SELECT pg_catalog.to_regclass('td_history_compact.writer_checkpoint') IS NOT NULL AS ready";
         private ConditionalWeakTable<Parameter[], Layout> layouts = new ConditionalWeakTable<Parameter[], Layout>();
         private readonly HashSet<string> knownChoices = new HashSet<string>(StringComparer.Ordinal);
         private HistoryPostgresClient writer;
@@ -21,7 +22,7 @@ namespace TelemetryMonitor
         private void OpenWriter(string root, HistoryStorageConfiguration settings)
         {
             if (writer != null && writerRevision == settings.Revision) return;
-            Dispose();
+            CloseWriter();
             writer = new HistoryPostgresClient(root, settings);
             try
             {
@@ -29,12 +30,12 @@ namespace TelemetryMonitor
                     writer.Query(File.ReadAllText(Path.Combine(root, "database", "history-schema-compact.sql")));
                 writerRevision = settings.Revision;
             }
-            catch { Dispose(); throw; }
+            catch { CloseWriter(); throw; }
         }
 
         internal static bool HasTables(HistoryPostgresClient database)
         {
-            return database.Query("SELECT pg_catalog.to_regclass('td_history_compact.writer_checkpoint') IS NOT NULL AS ready")[0]["ready"] == "t";
+            return database.Query(TableAvailabilitySql)[0]["ready"] == "t";
         }
 
         private long SaveLayout(Parameter[] fields, Dictionary<Parameter[], long> added)
@@ -46,8 +47,8 @@ namespace TelemetryMonitor
             var definition = fields.Select(field => new[] { field.Reference, field.Name ?? "", field.Unit ?? "" }).ToArray();
             byte[] data = Encoding.UTF8.GetBytes(HistoryJson.Encode(definition));
             string hash = HistoryText.Hash(data);
-            var result = writer.Query("INSERT INTO " + Schema + "layouts(hash,fields) VALUES($1,$2) ON CONFLICT(hash) DO NOTHING RETURNING id",
-                hash, SqlBytes(Pack(data)));
+            var result = writer.Execute("INSERT INTO " + Schema + "layouts(hash,fields) VALUES($1,$2::bytea) ON CONFLICT(hash) DO NOTHING RETURNING id",
+                new object[] { hash, Pack(data) });
             if (result.Count == 0)
                 result = writer.Query("SELECT id FROM " + Schema + "layouts WHERE hash=$1", hash);
             id = Int64.Parse(result[0]["id"], CultureInfo.InvariantCulture);
@@ -55,7 +56,7 @@ namespace TelemetryMonitor
             return id;
         }
 
-        private void AddWriterChoice(List<string[]> rows, HashSet<string> changes, string kind, string value, string label)
+        private void AddWriterChoice(List<object[]> rows, HashSet<string> changes, string kind, string value, string label)
         {
             if (String.IsNullOrEmpty(value)) return;
             string key = kind + "\n" + value;
@@ -64,40 +65,13 @@ namespace TelemetryMonitor
 
         private static string SqlNumber(long number) { return number.ToString(CultureInfo.InvariantCulture); }
 
-        private static string SqlBytes(byte[] bytes)
-        {
-            const string digits = "0123456789abcdef";
-            var hex = new char[2 + bytes.Length * 2];
-            hex[0] = '\\'; hex[1] = 'x';
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                hex[2 + i * 2] = digits[bytes[i] >> 4];
-                hex[3 + i * 2] = digits[bytes[i] & 15];
-            }
-            return new string(hex);
-        }
-
-        private static byte[] ReadBytes(string hex)
-        {
-            if (hex == null || !hex.StartsWith(@"\x", StringComparison.Ordinal) || (hex.Length & 1) != 0)
-                throw new InvalidDataException("历史记录的二进制字段无效");
-            var bytes = new byte[(hex.Length - 2) / 2];
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                int high = hex[2 + i * 2], low = hex[3 + i * 2];
-                bytes[i] = (byte)(((high <= '9' ? high - '0' : high - 'a' + 10) << 4) |
-                    (low <= '9' ? low - '0' : low - 'a' + 10));
-            }
-            return bytes;
-        }
-
-        private void InsertRows(string target, List<string[]> rows, string conflict = "")
+        private void InsertRows(string target, List<object[]> rows, string conflict = "")
         {
             // Keep batches comfortably below libpq's parameter limit, including large option catalogs.
             for (int first = 0; first < rows.Count; first += 250)
             {
                 var sql = new StringBuilder("INSERT INTO " + Schema + target + " VALUES ");
-                var args = new List<string>();
+                var args = new List<object>();
                 int end = Math.Min(first + 250, rows.Count);
                 for (int row = first; row < end; row++)
                 {
@@ -107,12 +81,13 @@ namespace TelemetryMonitor
                     {
                         if (column != 0) sql.Append(',');
                         args.Add(rows[row][column]);
-                        sql.Append('$').Append(args.Count.ToString(CultureInfo.InvariantCulture));
+                        sql.Append('$').Append(SqlNumber(args.Count));
+                        if (rows[row][column] is byte[]) sql.Append("::bytea");
                     }
                     sql.Append(')');
                 }
                 sql.Append(conflict);
-                writer.Query(sql.ToString(), args.ToArray());
+                writer.Execute(sql.ToString(), args.ToArray());
             }
         }
 
@@ -132,27 +107,27 @@ namespace TelemetryMonitor
                     writer.Query("ROLLBACK");
                     return true;
                 }
-                var samples = new List<string[]>();
-                var packets = new List<string[]>();
-                var commands = new List<string[]>();
-                var choices = new List<string[]>();
+                var samples = new List<object[]>();
+                var packets = new List<object[]>();
+                var commands = new List<object[]>();
+                var choices = new List<object[]>();
                 foreach (var record in records)
                 {
                     string ticks = SqlNumber(EventTicks(record));
                     AddWriterChoice(choices, addedChoices, "sources", record.SourceIP, record.SourceIP);
-                    if (record.Samples != null && record.Samples.Length > 0)
+                    if (record.CompactReadings != null && record.CompactReadings.Length > 0)
                     {
                         long layout = SaveLayout(record.CompactFields, newLayouts);
-                        var data = Encode(record.Samples.Select(value => new[] { value.Value, value.ValueKind, value.Quality }).ToArray());
-                        samples.Add(new[] { ticks, record.SourceIP, SqlNumber(layout), SqlBytes(data) });
+                        var data = Encode(record.CompactReadings.Select(value => new[] { value.EngineeringText, value.EngineeringKind, value.Status }).ToArray());
+                        samples.Add(new object[] { ticks, record.SourceIP, SqlNumber(layout), data });
                     }
                     if (CompletePacket(record))
                     {
                         string key = record.PacketId.Length == 0 ? "APID " + record.Apid : record.PacketId;
                         string name = record.PacketName.Length == 0 ? key : record.PacketName;
-                        packets.Add(new[] { ticks, record.SourceIP, SqlNumber(record.SourcePort), record.DestinationIP, SqlNumber(record.DestinationPort),
+                        packets.Add(new object[] { ticks, record.SourceIP, SqlNumber(record.SourcePort), record.DestinationIP, SqlNumber(record.DestinationPort),
                             key, name, SqlNumber(record.OuterSourceId), SqlNumber(Protocol.U16(record.PayloadBytes, 0) & 2047),
-                            SqlNumber(Protocol.U16(record.PayloadBytes, 2) & 16383), record.Status, SqlBytes(Pack(record.PayloadBytes)) });
+                            SqlNumber(Protocol.U16(record.PayloadBytes, 2) & 16383), record.Status, Pack(record.PayloadBytes) });
                         AddWriterChoice(choices, addedChoices, "packets", key, name);
                         AddWriterChoice(choices, addedChoices, "statuses", record.Status, record.Status);
                         AddWriterChoice(choices, addedChoices, "destinations", record.DestinationIP, record.DestinationIP);
@@ -175,7 +150,7 @@ namespace TelemetryMonitor
                 InsertRows("choices(kind,value,label)", choices, " ON CONFLICT(kind,value) DO NOTHING");
                 writer.Query("COMMIT");
             }
-            catch { Dispose(); throw; }
+            catch { CloseWriter(); throw; }
             foreach (var entry in newLayouts)
             {
                 layouts.Remove(entry.Key);
@@ -186,6 +161,12 @@ namespace TelemetryMonitor
         }
 
         public void Dispose()
+        {
+            CloseWriter();
+            CloseReaders();
+        }
+
+        private void CloseWriter()
         {
             if (writer != null) { writer.Dispose(); writer = null; }
             writerRevision = null;
