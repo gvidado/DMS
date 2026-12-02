@@ -33,13 +33,13 @@ namespace TelemetryMonitor
     {
         public string Id=Guid.NewGuid().ToString("N"),Kind="",Experiment="",Session="",Boot="",Configuration="",Time="",Received="",TimeBasis="";
         // Network capture provenance is retained separately from server observation time.
-        public bool? CaptureTimeConfirmed;
+        public bool? CaptureTimeConfirmed=null;
         public string CaptureTime="",CaptureEventId="";
-        public long CaptureTicks;
+        public long CaptureTicks=0;
         public long ObservedTicks,ReceivedTicks,MonotonicTicks,Ordinal;
         public string SourceIP="",DestinationIP="",Direction="",Mode="",PacketId="",PacketName="",Status="",Reason="",PayloadBase64="",PayloadSha="";
         public int SourcePort,DestinationPort,OuterSourceId=-1,Apid=-1,Sequence=-1;
-        public long CaptureFrame;
+        public long CaptureFrame=0;
         public string PayloadFormat = "";
         public int StoredPayloadLength;
         internal string ArchivedPayloadFormat
@@ -50,17 +50,12 @@ namespace TelemetryMonitor
         public object Data;
         internal int EstimatedBytes=1024;
         internal byte[] PayloadBytes;
-        internal HistoryRecord DatabaseCopy(){var copy=(HistoryRecord)MemberwiseClone();copy.Samples=null;if(PayloadBase64.Length>0&&String.IsNullOrEmpty(PayloadSha))copy.PayloadSha=HistoryText.Hash(Convert.FromBase64String(PayloadBase64));copy.PayloadBase64="";return copy;}
+        internal Parameter[] CompactFields;
+        internal string[] CompactCommandCodes,CompactCommandNames;
     }
     internal sealed class HistoryValue
     {
-        public string ParameterId,Value,ValueKind,Hex,Raw,Quality,Diagnostic;
-    }
-    internal sealed class HistoryConfigurationSnapshot
-    {
-        public object Listener,Decoder,Rules,Commands,TCBindings;
-        public Parameter[] Parameters;
-        public string SoftwareVersion=typeof(Monitor).Assembly.GetName().Version.ToString(3);
+        public string ParameterId="",Value,ValueKind,Hex="",Raw="",Quality,Diagnostic="";
     }
     internal sealed class HistoryArchiveSegment
     {
@@ -68,8 +63,6 @@ namespace TelemetryMonitor
         public int Count;
         public long Bytes;
     }
-    internal sealed class HistoryArchiveCursor
-    {public Dictionary<string,long> Offsets=new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);public long Segments,Events,Samples;}
     internal sealed class HistoryExperiment
     {public string Id=Guid.NewGuid().ToString("N"),Name="",StartedAt="",EndedAt="",Notes="";}
     internal static class HistoryJson

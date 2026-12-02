@@ -2,27 +2,30 @@
 // The query receives values only from these catalog choices; search text is never a filter value.
 window.HistoryFilters=(()=>{
   const specs=[
-    ['experiment','history-experiment','试验','experiments'],['session','history-session','采集会话','sessions'],
     ['namespace','history-namespace','数据流','namespaces'],['parameter','history-parameter','参数名称 / 代号','parameters'],
     ['packet','history-packet','SPP包','packets'],['command','history-command','指令名称 / 代号','commands'],
-    ['direction','history-direction','通信方向','directions'],['source','history-source','来源IP','sources'],
-    ['destination','history-destination','目的IP','destinations'],['status','history-status-filter','状态','statuses'],
-    ['quality','history-quality','样本质量','qualities']
+    ['source','history-source','来源IP','sources'],
+    ['destination','history-destination','目的IP','destinations'],['status','history-status-filter','SPP状态','statuses']
   ].map(([key,id,title,category])=>({key,id,title,category}));
   const selected=new Map(specs.map(s=>[s.key,new Set()]));
   let catalog={},type='samples',onChange=()=>{},active=null,draft=new Set(),page=1,searchTimer;
   const pageSize=160,$f=id=>document.getElementById(id);
   const dialog=element('dialog','parameter-dialog history-filter-dialog');dialog.id='history-filter-dialog';
-  dialog.innerHTML=`<div class="dialog-heading"><div><h2 id="history-filter-title">选择查询条件</h2><p>勾选已有记录，可同时选择多项；搜索仅筛选候选项。</p></div><button id="history-filter-close" type="button" class="icon-button" aria-label="关闭查询条件选择">×</button></div><div class="selector-toolbar"><div class="search-field"><span>⌕</span><input id="history-filter-search" type="search" aria-label="搜索已有选项" placeholder="搜索名称、代号或地址" autocomplete="off"></div><select id="history-filter-stream" aria-label="候选数据流"><option value="">全部数据流</option><option>TME</option><option>TMB</option><option>TM</option></select><select id="history-filter-packet" aria-label="候选SPP包"><option value="">全部SPP包</option></select><div class="selector-actions"><button id="history-filter-select-visible" type="button" class="text-button">勾选筛选结果</button><button id="history-filter-clear" type="button" class="text-button">清空</button></div></div><div id="history-filter-options" class="catalog-options"></div><div class="history-choice-pagination"><span id="history-filter-page-note"></span><button id="history-filter-prev" type="button" class="button small">上一页</button><button id="history-filter-next" type="button" class="button small">下一页</button></div><div class="dialog-footer"><span id="history-filter-total"></span><div><button id="history-filter-cancel" type="button" class="button">取消</button><button id="history-filter-save" type="button" class="button primary">确定选择</button></div></div>`;
+  dialog.innerHTML=`<div class="dialog-heading"><div><h2 id="history-filter-title">选择查询条件</h2><p>勾选已有记录，可同时选择多项；搜索仅筛选候选项。</p></div><button id="history-filter-close" type="button" class="icon-button" aria-label="关闭查询条件选择">×</button></div><div class="selector-toolbar"><div class="search-field"><span>⌕</span><input id="history-filter-search" type="search" aria-label="搜索已有选项" placeholder="搜索名称、代号或地址" autocomplete="off"></div><select id="history-filter-stream" aria-label="候选数据流"><option value="">全部数据流</option><option>TME</option><option>TMB</option><option>TM</option></select><div class="selector-actions"><button id="history-filter-select-visible" type="button" class="text-button">勾选筛选结果</button><button id="history-filter-clear" type="button" class="text-button">清空</button></div></div><div id="history-filter-options" class="catalog-options"></div><div class="history-choice-pagination"><span id="history-filter-page-note"></span><button id="history-filter-prev" type="button" class="button small">上一页</button><button id="history-filter-next" type="button" class="button small">下一页</button></div><div class="dialog-footer"><span id="history-filter-total"></span><div><button id="history-filter-cancel" type="button" class="button">取消</button><button id="history-filter-save" type="button" class="button primary">确定选择</button></div></div>`;
   document.body.append(dialog);
   const labels={RECEIVE:'接收并解码',RECEIVE_CAPTURE:'网卡接收记录',SEND_CAPTURE:'网卡发送记录',SEND_ATTEMPT:'本系统发令结果',VALID_NEW:'有效新帧',DUPLICATE:'重复帧',INVALID:'无效报文',OUT_OF_ORDER:'晚到帧',UNRECOGNIZED:'未识别SPP',CAPTURED:'已捕获',RAW_VALID:'原包校验通过',RAW_INVALID:'原包校验异常',OBSERVED:'监视到发送',SENT:'发送调用成功',SEND_FAILED:'发送调用失败',START:'开始',END:'结束'};
   function normalized(key,value){const text=String(value);if(!['experiment','session'].includes(key))return text;const raw=text.replaceAll('-','');return /^[0-9a-f]{32}$/i.test(raw)?raw.toLowerCase().replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5'):text;}
   function choices(spec){return catalog[spec.category]||[];}
   function label(item){return labels[item.value]||item.label||String(item.value);}
-  function applies(key){return !(['parameter','namespace','quality'].includes(key)&&!['samples','wide'].includes(type))&&!(key==='command'&&type!=='commands');}
+  function applies(key){
+    if(key==='source')return true;
+    if(type==='wide')return key==='namespace'||key==='parameter';
+    if(type==='packets')return ['packet','status','destination'].includes(key);
+    return key==='command'||key==='destination';
+  }
   function render(spec){
     const box=$f(spec.id);if(!box)return;const values=selected.get(spec.key),items=new Map(choices(spec).map(v=>[String(v.value),v]));
-    const enabled=applies(spec.key);box.classList.toggle('history-filter-inactive',!enabled);
+    const enabled=applies(spec.key);box.classList.toggle('hidden',!enabled);
     box.querySelector('button[data-history-select]').disabled=!enabled;
     box.querySelector('.history-filter-count').textContent=values.size?'已选 '+values.size+' 项':'全部';
     const fragment=document.createDocumentFragment();
@@ -48,10 +51,9 @@ window.HistoryFilters=(()=>{
   function setType(value){type=value;for(const spec of specs)render(spec);}
   function reset(){for(const spec of specs){selected.get(spec.key).clear();render(spec);}if(dialog.open)dialog.close();}
   function searchChoices(){
-    if(!active)return[];const term=$f('history-filter-search').value.trim().toLocaleLowerCase(),stream=$f('history-filter-stream').value,packet=$f('history-filter-packet').value;
+    if(!active)return[];const term=$f('history-filter-search').value.trim().toLocaleLowerCase(),stream=$f('history-filter-stream').value;
     return choices(active).filter(v=>{
       if(active.key==='parameter'&&stream&&(v.namespace||v.stream||String(v.value).split('.')[0])!==stream)return false;
-      if(active.key==='parameter'&&packet&&!([v.packetId,...(v.packetIds||[])].includes(packet)))return false;
       return !term||[label(v),v.value,v.name,v.code,v.reference].filter(Boolean).join(' ').toLocaleLowerCase().includes(term);
     });
   }
@@ -70,12 +72,12 @@ window.HistoryFilters=(()=>{
   }
   function open(spec){
     active=spec;draft=new Set(selected.get(spec.key));page=1;$f('history-filter-title').textContent='选择'+spec.title;$f('history-filter-search').value='';$f('history-filter-stream').value='';
-    $f('history-filter-stream').hidden=spec.key!=='parameter';$f('history-filter-packet').hidden=spec.key!=='parameter';$f('history-filter-packet').replaceChildren(new Option('全部SPP包',''),...(catalog.packets||[]).map(v=>new Option(label(v),v.value)));
+    $f('history-filter-stream').hidden=spec.key!=='parameter';
     renderChoices();dialog.showModal();$f('history-filter-search').focus();
   }
   for(const id of ['history-filter-close','history-filter-cancel'])$f(id).addEventListener('click',()=>dialog.close());
   $f('history-filter-search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;renderChoices();},120);});
-  for(const id of ['history-filter-stream','history-filter-packet'])$f(id).addEventListener('change',()=>{page=1;renderChoices();});
+  $f('history-filter-stream').addEventListener('change',()=>{page=1;renderChoices();});
   $f('history-filter-prev').addEventListener('click',()=>{page--;renderChoices();});$f('history-filter-next').addEventListener('click',()=>{page++;renderChoices();});
   $f('history-filter-select-visible').addEventListener('click',()=>{for(const item of searchChoices())draft.add(item.value);renderChoices();});$f('history-filter-clear').addEventListener('click',()=>{draft.clear();renderChoices();});
   $f('history-filter-save').addEventListener('click',()=>{if(!active)return;set(active.key,[...draft]);dialog.close();onChange();});

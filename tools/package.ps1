@@ -54,7 +54,7 @@ $instructions = '数据判读系统 V'+$releaseVersion+"`r`n`r`n"+[IO.File]::Rea
 
 干净离线包：解压到新的空目录。默认组播224.10.2.24、UDP端口30008、来源192.168.1.111～192.168.1.113。解码、SPP、判读、指令和序列配置均为空，不含账号或现场数据；首次在本机网页创建管理员。
 
-历史库使用 PostgreSQL。新部署默认关闭全量采集和数据库写入。可在网页的「系统配置 → 历史存储配置」启用。升级保留已有独立归档目录和数据库。
+新历史使用 Windows 自带的 SQLite，默认关闭采集。可在「系统配置 → 历史存储配置」启用。升级保留旧档案，旧 PostgreSQL 数据可通过独立入口查询。
 '@
 function Write-Package([string]$path, $items, [string]$prefix) {
     $stream=[IO.File]::Open($path,[IO.FileMode]::Create)

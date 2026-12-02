@@ -150,7 +150,7 @@ def prepare(project,repo,include_dsh=False,release_executable=None):
     sums=''.join(a['sha256']+'  '+a['name']+'\n' for a in assets);(release/'SHA256SUMS.txt').write_text(sums,encoding='utf-8')
     assets.append({'name':'SHA256SUMS.txt','size':(release/'SHA256SUMS.txt').stat().st_size,'sha256':digest((release/'SHA256SUMS.txt').read_bytes())})
     notes=(project/'说明'/('V'+v+'更新说明.md')).read_text('utf-8-sig')
-    notes+='\n\n## 下载与使用\n\n- windows-offline.zip：新部署，空配置，不含现场账号或数据。\n- windows-upgrade.zip：覆盖更新，保留config、data、logs。\n- user-manual.docx：完整使用说明和语法示例。\n- SHA256SUMS.txt：下载校验。\n\nPostgreSQL 用于可选的历史数据库功能。安装Npcap后可使用相应抓包监视能力。升级前停止程序，覆盖后重启并Ctrl+F5刷新网页。\n'
+    notes+='\n\n## 下载与使用\n\n- windows-offline.zip：新部署，空配置，不含现场账号或数据。\n- windows-upgrade.zip：覆盖更新，保留config、data、logs。\n- user-manual.docx：完整使用说明和语法示例。\n- SHA256SUMS.txt：下载校验。\n\n新历史使用本机 SQLite。旧 PostgreSQL 历史可按需查询。安装Npcap后可使用相应抓包监视能力。升级前停止程序，覆盖后重启并Ctrl+F5刷新网页。\n'
     if manual_version!=v:notes+='\n随附完整使用说明适用V'+manual_version+'，后续变化以本次版本说明为准。\n'
     (release/'release-notes.md').write_text(notes,encoding='utf-8')
     put('release/current.json',(json.dumps({'version':v,'tag':'v'+v,'manualVersion':manual_version,'assets':assets},ensure_ascii=False,indent=2)+'\n').encode('utf-8'))

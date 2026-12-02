@@ -262,6 +262,6 @@ namespace TelemetryMonitor
         }
         private static void SafeError(HttpListenerContext ctx, string text, int code)
         { try { Json(ctx.Response, new { error = text }, code); } catch { } }
-        public void Dispose() { running = false; if(sequenceTimer!=null)sequenceTimer.Dispose(); if(configurationTimer!=null)configurationTimer.Dispose();http.Close(); DisposeCaptureChecks(); DisposeHistoryImport(); lock(configurationEditGate)lock(commandGate){DisposeConfigurationEditor();liveMonitor.Dispose();} if(historyStorage!=null)historyStorage.Dispose(); }
+        public void Dispose() { running = false; if(sequenceTimer!=null)sequenceTimer.Dispose(); if(configurationTimer!=null)configurationTimer.Dispose();http.Close(); DisposeCaptureChecks(); lock(configurationEditGate)lock(commandGate){DisposeConfigurationEditor();liveMonitor.Dispose();} if(historyStorage!=null)historyStorage.Dispose(); }
     }
 }

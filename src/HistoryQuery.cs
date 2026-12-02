@@ -17,9 +17,9 @@ namespace TelemetryMonitor
     {
         internal string Type="samples",Start="",End="",Experiment="",Source="",Destination="",Direction="",Namespace="",Parameter="",Packet="",Command="",Status="",Session="",TimeBasis="",Quality="",Cursor="";
         internal int Size=100;
-        internal bool AllTime;
+        internal bool AllTime,Legacy;
         private readonly Dictionary<string,HistorySelection> selections=new Dictionary<string,HistorySelection>();
-        internal HistoryQuery Copy(){return new HistoryQuery{Type=Type,Start=Start,End=End,Experiment=Experiment,Source=Source,Destination=Destination,Direction=Direction,Namespace=Namespace,Parameter=Parameter,Packet=Packet,Command=Command,Status=Status,Session=Session,TimeBasis=TimeBasis,Quality=Quality,Cursor=Cursor,Size=Size,AllTime=AllTime};}
+        internal HistoryQuery Copy(){return new HistoryQuery{Type=Type,Start=Start,End=End,Experiment=Experiment,Source=Source,Destination=Destination,Direction=Direction,Namespace=Namespace,Parameter=Parameter,Packet=Packet,Command=Command,Status=Status,Session=Session,TimeBasis=TimeBasis,Quality=Quality,Cursor=Cursor,Size=Size,AllTime=AllTime,Legacy=Legacy};}
         internal string Fingerprint(){return HistoryText.Hash(HistoryJson.Encode(new{Type,Start,End,AllTime,Experiment,Source,Destination,Direction,Namespace,Parameter,Packet,Command,Status,Session,TimeBasis,Quality,Clock="SERVER_OBSERVATION_V107",Order="ASC"}));}
         internal HistorySelection Selection(string key){return selections[key];}
         private string Check(string key,string value,int length,string[] allowed=null,string kind="")
@@ -77,7 +77,7 @@ namespace TelemetryMonitor
         private readonly object historyOptionsGate=new object();
         private Dictionary<string,object> historyOptionsCache;
         private DateTime historyOptionsAt=DateTime.MinValue;
-        private string historyOptionsRevision="",historyMetadataError="";
+        private string historyOptionsRevision="";
         private long historyDefinitionGeneration,historyOptionsGeneration=-1;
         private static string HistoryLocal(DateTime utc){return BeijingTime.Iso(utc);}
         private static string HistoryLocalText(string value)
@@ -244,7 +244,7 @@ FROM page JOIN td_history.event e ON e.id=page.id "+outerJoins+" LEFT JOIN td_hi
                     }
                     finally{querySlots.Release();}
                 }
-                foreach(var item in historyOptionsCache)result[item.Key]=item.Value;result["enabled"]=true;result["definitionGeneration"]=historyOptionsGeneration;result["cachedAt"]=HistoryLocal(historyOptionsAt);result["preparing"]=historyMetadataPreparing;result["warning"]=historyMetadataError;return result;
+                foreach(var item in historyOptionsCache)result[item.Key]=item.Value;result["enabled"]=true;result["definitionGeneration"]=historyOptionsGeneration;result["cachedAt"]=HistoryLocal(historyOptionsAt);return result;
             }
         }
         private Dictionary<string,object> LoadHistoryOptions(HistoryPostgresClient database)

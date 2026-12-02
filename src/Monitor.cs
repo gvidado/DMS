@@ -131,7 +131,6 @@ namespace TelemetryMonitor
                         pending.Client.ReceiveTimeout = 0;
                         pending.Client.Bind(new IPEndPoint(IPAddress.Parse(Config.BindAddress), Config.UdpPort));
                         List<string> joined = UdpMulticast.Join(pending, Config);
-                        BeginHistorySession("LIVE_UDP");
                         Outgoing.Start(); captureStarted = true;
                         if (!Outgoing.IsRunning) throw new InvalidOperationException("发送抓包未成功启动，本次监听已撤回，请检查发送监视诊断");
                         socket = pending; hotSocketSettings=null;multicastInterfaces = joined; Reset(); recordedRunAlarms.Clear(); packetStatisticsMode = "live"; Listening = true;
@@ -149,7 +148,6 @@ namespace TelemetryMonitor
                         if (pending != null && socket == pending) { Listening = false; socket = null; multicastInterfaces.Clear(); generation++; }
                         if (pending != null) pending.Close();
                     }
-                    lock (Gate) EndHistorySession("监听启动失败");
                     // Capture logging uses Gate; join only after releasing it.
                     if (captureStarted) Outgoing.Stop();
                     throw;
@@ -179,7 +177,7 @@ namespace TelemetryMonitor
                     if (Outgoing != null) Outgoing.Stop();
                     Note("info", "UDP接收与发送报文监视已全部停止，保留本次参数、统计和最近200条发送记录；再次启动将重置。");
                 }
-                finally { lock (Gate) { stoppingTogether = false; EndHistorySession("接收已停止"); } }
+                finally { lock (Gate) stoppingTogether = false; }
             }
         }
         private void OutgoingNote(string level, string message)
@@ -258,7 +256,7 @@ namespace TelemetryMonitor
                 processingDelayMs = Math.Max(0, (RuleSeconds() - stamp.DataSeconds) * 1000);
                 maxProcessingDelayMs = Math.Max(maxProcessingDelayMs, processingDelayMs);
             }
-            var historyRecord = BeginHistoryPacket(data, ip, simulated, sourcePort, captureFrame, stamp, destination);
+            var historyRecord = BeginHistoryPacket(data, ip, simulated, sourcePort, stamp, destination);
             HistoryValue[] historySamples = null;
             int historySampleCount = 0;
             try
@@ -449,7 +447,11 @@ namespace TelemetryMonitor
                     DateTime now = stamp.ObservedUtc;
                     double observed = stamp.DataSeconds, dataTime = Demo ? replayCaptureMs / 1000 : observed;
                     string timeUtc = BeijingTime.Iso(now);
-                    if (historyRecord != null && fields.Length > 0) historySamples = new HistoryValue[fields.Length];
+                    if (historyRecord != null && fields.Length > 0)
+                    {
+                        historyRecord.CompactFields = fields;
+                        historySamples = new HistoryValue[fields.Length];
+                    }
                     string packetEventId = historyRecord == null ? Guid.NewGuid().ToString("N") : historyRecord.Id;
                     long displayRevision = fields.Length == 0 ? 0 : Interlocked.Increment(ref liveReadingRevision);
                     foreach (Parameter def in fields)

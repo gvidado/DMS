@@ -241,7 +241,7 @@ namespace TelemetryMonitor
         }
         private void ApplyScheduledHistoryConfiguration()
         {
-            if(historyStorage!=null&&historyStorage.ApplyPending(true))liveMonitor.HistoryRecordingChanged();
+            if(historyStorage!=null)historyStorage.ApplyPending(true);
         }
         private void ConfigurationScheduleTick(object ignored)
         {
