@@ -20,7 +20,7 @@ namespace TelemetryMonitor
         internal bool AllTime;
         private readonly Dictionary<string,HistorySelection> selections=new Dictionary<string,HistorySelection>();
         internal HistoryQuery Copy(){return new HistoryQuery{Type=Type,Start=Start,End=End,Experiment=Experiment,Source=Source,Destination=Destination,Direction=Direction,Namespace=Namespace,Parameter=Parameter,Packet=Packet,Command=Command,Status=Status,Session=Session,TimeBasis=TimeBasis,Quality=Quality,Cursor=Cursor,Size=Size,AllTime=AllTime};}
-        internal string Fingerprint(){return HistoryText.Hash(HistoryJson.Encode(new{Type,Start,End,AllTime,Experiment,Source,Destination,Direction,Namespace,Parameter,Packet,Command,Status,Session,TimeBasis,Quality,Clock="SERVER_OBSERVATION_V107"}));}
+        internal string Fingerprint(){return HistoryText.Hash(HistoryJson.Encode(new{Type,Start,End,AllTime,Experiment,Source,Destination,Direction,Namespace,Parameter,Packet,Command,Status,Session,TimeBasis,Quality,Clock="SERVER_OBSERVATION_V107",Order="ASC"}));}
         internal HistorySelection Selection(string key){return selections[key];}
         private string Check(string key,string value,int length,string[] allowed=null,string kind="")
         {
@@ -125,7 +125,7 @@ namespace TelemetryMonitor
                     // rather than probing every packet in a wide historical time range.
                     joins=" JOIN td_history.sample s ON s.packet_event_id=e.id JOIN td_history.parameter_definition p ON p.id=s.parameter_id ";key="p.id";where.AddRange(sampleWhere);
                 }
-                else{joins=" CROSS JOIN LATERAL (SELECT s.parameter_id FROM td_history.sample s JOIN td_history.parameter_definition p ON p.id=s.parameter_id WHERE "+String.Join(" AND ",sampleWhere)+" ORDER BY s.parameter_id DESC OFFSET 0) sample_page ";key="sample_page.parameter_id";}
+                else{joins=" CROSS JOIN LATERAL (SELECT s.parameter_id FROM td_history.sample s JOIN td_history.parameter_definition p ON p.id=s.parameter_id WHERE "+String.Join(" AND ",sampleWhere)+" ORDER BY s.parameter_id ASC OFFSET 0) sample_page ";key="sample_page.parameter_id";}
                 if(q.Type=="samples")
                 {
                     outerJoins=" JOIN td_history.sample s ON s.packet_event_id=e.id AND s.parameter_id=page.sort_parameter JOIN td_history.parameter_definition p ON p.id=s.parameter_id ";
@@ -146,13 +146,13 @@ namespace TelemetryMonitor
             if(q.Cursor.Length>0)
             {
                 var cursor=HistoryJson.Decode<string[]>(Encoding.UTF8.GetString(Convert.FromBase64String(q.Cursor)));if(cursor[0]!=q.Fingerprint())throw new ArgumentException("查询条件或时间规则已改变，请重新查询");
-                int at=args.Count+1;args.AddRange(cursor.Skip(1).Take(5));where.Add("("+HistoryEventTimeSql+","+HistoryEventTicksSql+",e.ordinal,e.id,"+key+") < ($"+at+"::timestamptz,$"+(at+1)+"::bigint,$"+(at+2)+"::bigint,$"+(at+3)+"::uuid,$"+(at+4)+"::bigint)");
+                int at=args.Count+1;args.AddRange(cursor.Skip(1).Take(5));where.Add("("+HistoryEventTimeSql+","+HistoryEventTicksSql+",e.ordinal,e.id,"+key+") > ($"+at+"::timestamptz,$"+(at+1)+"::bigint,$"+(at+2)+"::bigint,$"+(at+3)+"::uuid,$"+(at+4)+"::bigint)");
             }
-            string order=HistoryEventTimeSql+" DESC,"+HistoryEventTicksSql+" DESC,e.ordinal DESC,e.id DESC,"+key+" DESC";
+            string order=HistoryEventTimeSql+" ASC,"+HistoryEventTicksSql+" ASC,e.ordinal ASC,e.id ASC,"+key+" ASC";
             string wideColumns=q.Type=="wide"?",wide_page.parameter_values":"";
             string sql="WITH page AS MATERIALIZED (SELECT e.id,"+HistoryEventTimeSql+" AS event_at,"+HistoryEventTicksSql+" AS event_ticks,e.ordinal,"+key+" AS sort_parameter"+wideColumns+" FROM td_history.event e "+joins+" WHERE "+(where.Count>0?String.Join(" AND ",where):"true")+" ORDER BY "+order+" LIMIT "+(q.Size+1)+@")
 SELECT jsonb_build_object('id',e.id::text,'kind',e.kind,'experimentId',e.experiment_id::text,'experiment',COALESCE(x.name,''),'session',e.session_id::text,'boot',e.boot_id::text,'timeBasis',e.time_basis,'originalTimeUtc',e.data->>'Time','observedTicks',e.observed_ticks::text,'eventTicks',page.event_ticks::text,'receivedTicks',e.received_ticks::text,'monotonicTicks',e.monotonic_ticks::text,'ordinal',e.ordinal::text,'sourceIP',host(e.source_ip),'sourcePort',e.source_port,'destinationIP',host(e.destination_ip),'destinationPort',e.destination_port,'direction',e.direction,'mode',e.mode,'packetId',e.packet_id,'packet',e.packet_name,'outerSourceId',e.outer_source_id,'apid',e.apid,'sequence',e.frame_sequence,'status',e.status,'reason',e.reason,'configuration',e.configuration_id::text,'captureTimeConfirmed',COALESCE(e.capture_time_confirmed,e.time_basis IN ('NPCAP_RECEIVE','NPCAP_CAPTURE','PCAP_CAPTURE')),'captureTicks',e.capture_ticks::text,'captureEventId',e.capture_event_id::text"+columns+@")::text AS item,page.event_at::text AS sort_time,page.event_ticks::text AS sort_ticks,page.ordinal::text AS sort_ordinal,page.id::text AS sort_id,page.sort_parameter::text AS sort_parameter
-FROM page JOIN td_history.event e ON e.id=page.id "+outerJoins+" LEFT JOIN td_history.experiment x ON x.id=e.experiment_id ORDER BY page.event_at DESC,page.event_ticks DESC,page.ordinal DESC,page.id DESC,page.sort_parameter DESC";
+FROM page JOIN td_history.event e ON e.id=page.id "+outerJoins+" LEFT JOIN td_history.experiment x ON x.id=e.experiment_id ORDER BY page.event_at ASC,page.event_ticks ASC,page.ordinal ASC,page.id ASC,page.sort_parameter ASC";
             var rows=database.Query(sql,args.ToArray());bool more=rows.Count>q.Size;var kept=rows.Take(q.Size).ToArray();string next="";
             if(more&&kept.Length>0){var last=kept[kept.Length-1];next=Convert.ToBase64String(Encoding.UTF8.GetBytes(HistoryJson.Encode(new[]{q.Fingerprint(),last["sort_time"],last["sort_ticks"],last["sort_ordinal"],last["sort_id"],last["sort_parameter"],"1",q.Start,q.End})));}
             var result=HistoryTimeMetadata();result["type"]=q.Type;result["rows"]=kept.Select(r=>HistoryDisplayRow(HistoryJson.Decode<Dictionary<string,object>>(r["item"]))).ToArray();result["hasMore"]=more;result["cursor"]=next;result["start"]=q.Start;result["end"]=q.End;result["allTime"]=q.AllTime;result["localStart"]=HistoryLocalText(q.Start);result["localEnd"]=HistoryLocalText(q.End);result["queryMilliseconds"]=Math.Round(clock.Elapsed.TotalMilliseconds,1);result["timeFilterNote"]="实时记录按服务器接收或登记时间筛选；历史pcapng按文件原始时间筛选";
@@ -197,7 +197,11 @@ FROM page JOIN td_history.event e ON e.id=page.id "+outerJoins+" LEFT JOIN td_hi
                 {
                     var rows=database.Query("SELECT s.id::text,s.archive_file,s.sha256,s.event_count::text,e.archive_line::text,e.observed_ticks::text,e.received_ticks::text,"+HistoryEventTicksSql+"::text AS event_ticks,e.capture_ticks::text,COALESCE(e.capture_time_confirmed,e.time_basis IN ('NPCAP_RECEIVE','NPCAP_CAPTURE','PCAP_CAPTURE'))::text AS capture_confirmed,e.capture_event_id::text FROM td_history.event e JOIN td_history.segment s ON s.id=e.segment_id WHERE e.id=$1::uuid AND e.kind<>'JUDGMENT'",id);if(rows.Count==0)throw new ArgumentException("历史记录不存在或尚未完成入库");var row=rows[0];var segment=new HistoryArchiveSegment{Id=row["id"],File=row["archive_file"],Hash=row["sha256"],Count=Int32.Parse(row["event_count"])};
                     var records=ReadSegment(segment);int index=Int32.Parse(row["archive_line"])-1;if(index<0||index>=records.Length||Guid.Parse(records[index].Id)!=parsed)throw new InvalidDataException("历史索引与原始档案不一致，文件保留");var record=records[index];
-                    byte[] payload=record.PayloadBase64.Length==0?new byte[0]:Convert.FromBase64String(record.PayloadBase64);string spp="";if(payload.Length>=12&&record.PacketId.Length>0)spp=BitConverter.ToString(payload,6).Replace('-',' ');
+                    string format = record.ArchivedPayloadFormat;
+                    byte[] payload = format.Length == 0 ? new byte[0] : Convert.FromBase64String(record.PayloadBase64);
+                    string hex = BitConverter.ToString(payload).Replace('-', ' ');
+                    string spp = format == "SPP" ? hex : payload.Length >= 12 && record.PacketId.Length > 0
+                        ? BitConverter.ToString(payload, 6).Replace('-', ' ') : "";
                     var result=HistoryTimeMetadata();bool confirmed=row["capture_confirmed"]=="true";
                     long ticks=Int64.Parse(row["event_ticks"]),received=Int64.Parse(row["received_ticks"]),captureTicks;
                     Int64.TryParse(row["capture_ticks"],out captureTicks);
@@ -212,7 +216,7 @@ FROM page JOIN td_history.event e ON e.id=page.id "+outerJoins+" LEFT JOIN td_hi
                     result["eventTimeSource"]=HistoryEventSource(record.Kind,record.TimeBasis,confirmed,record.Mode);result["eventTimeConfirmed"]=true;
                     result["captureEventId"]=row["capture_event_id"];result["timeBasis"]=record.TimeBasis;
                     result["observedTicks"]=row["observed_ticks"];result["eventTicks"]=ticks.ToString();result["monotonicTicks"]=record.MonotonicTicks.ToString();
-                    result["udpHex"]=BitConverter.ToString(payload).Replace('-',' ');result["sppHex"]=spp;result["archive"]=segment.File;result["archiveSha256"]=segment.Hash;return result;
+                    result["udpHex"]=format=="UDP"?hex:"";result["sppHex"]=spp;result["payloadFormat"]=format;result["archive"]=segment.File;result["archiveSha256"]=segment.Hash;return result;
                 }
             }
             finally{querySlots.Release();}

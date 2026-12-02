@@ -138,12 +138,12 @@ namespace TelemetryMonitor
                             configurations="parameter_definitions.configuration_id = configurations.id",raw="raw_packets.event_id = events.id"},
                         valuePolicy="Use value_text and value_kind to preserve exact engineering values. Missing samples are not interpolated.",
                         timePolicy="event_time is server-local observation time normalized as a timezone-aware timestamp; historical PCAP retains original capture time.",
-                        rawEncoding="payload_base64",softwareVersion="0.10.16"}));
+                        rawEncoding="payload_base64",rawFormats=new[]{"SPP","UDP"},softwareVersion=typeof(Monitor).Assembly.GetName().Version.ToString(3)}));
                     DatasetText(zip,"README.txt",
-                        "数据底座全量快照\n\n每个JSONL文件每行一个JSON对象，UTF-8编码。events包含遥测、通信、指令、异常、配置和会话等事件，不包含判读记录，samples保存解码样本，raw_packets保存完整UDP载荷。\n"+
+                        "数据底座全量快照\n\n每个JSONL文件每行一个JSON对象，UTF-8编码。events包含遥测、通信、指令、异常、配置和会话等事件，不包含判读记录，samples保存解码样本，raw_packets记录已归档源码。payload_format为SPP时是SPP源码，为UDP时是旧版完整UDP载荷。\n"+
                         "samples通过packet_event_id关联events，通过parameter_id关联parameter_definitions；配置、指令与异常保留原关联键。\n"+
                         "工程值以value_text为准，结合value_kind转换，长整数可直接使用Python int或Decimal。未提供的参数保持缺失，勿按零填充。\n"+
-                        "时间使用event_time；event_ticks保留100ns计时整数文本。指令事件保留代号、端点和原始载荷关联。\n"+
+                        "时间使用event_time；event_ticks保留100ns计时整数文本。指令事件保留代号、端点及报文摘要。payload_length为已归档源码长度，udp_payload_length为原UDP载荷长度。\n"+
                         "本快照在已入队记录归档并补写后建立数据库一致性视图，不限日期、不限当前页、也不受近期200条窗口限制。\n"+
                         "source_files.jsonl将原始pcapng文件路径映射到ZIP中的文件，并提供SHA256。\n"+
                         "可用以下Python代码逐行读取，无额外依赖：\n"+
@@ -189,7 +189,7 @@ namespace TelemetryMonitor
         }
         private long DatasetRaw(HistoryDatasetJob job,HistoryPostgresClient database,ZipArchive zip)
         {
-            DatasetPhase(job,"导出完整UDP载荷");
+            DatasetPhase(job,"导出归档的报文源码");
             long count=0;database.Query("DECLARE dataset_segments NO SCROLL CURSOR FOR SELECT id::text,archive_file,sha256,event_count::text FROM td_history.segment ORDER BY committed_at,id");
             try
             {
@@ -211,8 +211,11 @@ namespace TelemetryMonitor
                             {
                                 Dictionary<string,string> owner;
                                 if(record.PayloadBase64.Length==0||!owners.TryGetValue(Guid.Parse(record.Id).ToString("N"),out owner))continue;
+                                string format = record.ArchivedPayloadFormat;
+                                int udpLength = Int32.Parse(owner["payload_length"]);
                                 writer.WriteLine(HistoryJson.Encode(new{event_id=Guid.Parse(record.Id).ToString(),payload_base64=record.PayloadBase64,
-                                    payload_sha256=owner["payload_sha256"],payload_length=Int32.Parse(owner["payload_length"]),configuration_id=record.Configuration.Length>0?Guid.Parse(record.Configuration).ToString():null,
+                                    payload_format=format,payload_sha256=owner["payload_sha256"],payload_length=format=="SPP"?record.StoredPayloadLength:udpLength,
+                                    udp_payload_length=udpLength,configuration_id=record.Configuration.Length>0?Guid.Parse(record.Configuration).ToString():null,
                                     packet_id=record.PacketId,source_ip=record.SourceIP,destination_ip=record.DestinationIP,source_port=record.SourcePort,destination_port=record.DestinationPort}));
                                 count++;
                             }

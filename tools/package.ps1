@@ -24,7 +24,7 @@ foreach ($folder in @('web','native','database')) {
     Get-ChildItem -LiteralPath $base -File -Recurse | Where-Object { $_.Extension -notin @('.pyc','.bak','.tmp') -and $_.FullName -notlike '*\__pycache__\*' -and $_.FullName -notlike '*\历史根目录文件\*' } | ForEach-Object { Select-File $_.FullName $_.FullName.Substring($projectRoot.Length+1) }
 }
 foreach ($name in @('TelemetryMonitor.exe.config','启动服务器.cmd','本机预览.cmd','配置防火墙.ps1')) { Select-File (Join-Path $projectRoot $name) $name }
-foreach ($name in @('指令面板与自由布局说明.md','参数画面配置说明.md','V0.10.26更新说明.md','V0.10.25更新说明.md','V0.10.24更新说明.md','V0.10.23更新说明.md','V0.10.22更新说明.md','V0.10.21更新说明.md','V0.10.20更新说明.md','V0.10.19更新说明.md','V0.10.18更新说明.md','V0.10.17更新说明.md','V0.10.16接收计数重同步修复说明.md','V0.10.15XML指令导入更新说明.md','V0.10.13更新说明.md','V0.10.12更新说明.md','V0.10.11更新说明.md','V0.10.10更新说明.md')) { Select-File (Join-Path $projectRoot ('说明/'+$name)) ('说明/'+$name) }
+foreach ($name in @('指令面板与自由布局说明.md','参数画面配置说明.md','V1.0.0更新说明.md','V0.10.26更新说明.md','V0.10.25更新说明.md','V0.10.24更新说明.md','V0.10.23更新说明.md','V0.10.22更新说明.md','V0.10.21更新说明.md','V0.10.20更新说明.md','V0.10.19更新说明.md','V0.10.18更新说明.md','V0.10.17更新说明.md','V0.10.16接收计数重同步修复说明.md','V0.10.15XML指令导入更新说明.md','V0.10.13更新说明.md','V0.10.12更新说明.md','V0.10.11更新说明.md','V0.10.10更新说明.md')) { Select-File (Join-Path $projectRoot ('说明/'+$name)) ('说明/'+$name) }
 foreach ($name in @('清理运行记录.ps1','初始化历史数据库.ps1','启动PostgreSQL18.ps1')) {
     Select-File (Join-Path $projectRoot ('tools/'+$name)) ('tools/'+$name)
 }

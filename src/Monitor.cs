@@ -288,12 +288,23 @@ namespace TelemetryMonitor
                     {
                         bool rawValid;
                         Packet rawParsed;
-                        bool rawMatched = CaptureRawSpp(lastDatagram, ip, simulated, sourcePort, captureFrame, out rawValid, out rawParsed);
+                        PacketRoute rawRoute;
+                        bool rawMatched = CaptureRawSpp(lastDatagram, ip, simulated, sourcePort, captureFrame, out rawValid, out rawParsed, out rawRoute);
                         route = PacketCodec.Resolve(data, ip, RuntimeRouteCandidates(data, false));
                         if (rawMatched && route.Definition == null && !route.Ambiguous)
                         {
-                            FillHistoryPacket(historyRecord, rawParsed);
-                            if (historyRecord != null) historyRecord.Status = rawValid ? "RAW_VALID" : "RAW_INVALID";
+                            FillHistoryPacket(historyRecord, rawParsed, data);
+                            if (historyRecord != null)
+                            {
+                                if (rawParsed == null)
+                                {
+                                    historyRecord.PacketId = rawRoute.Definition.Id;
+                                    historyRecord.PacketName = rawRoute.Definition.Name;
+                                    historyRecord.Apid = rawRoute.Definition.Apid;
+                                    ArchiveHistorySpp(historyRecord, data, rawRoute.Offset);
+                                }
+                                historyRecord.Status = rawValid ? "RAW_VALID" : "RAW_INVALID";
+                            }
                             if (rawValid) { src.LastValid = DateTime.UtcNow; src.OfflineConditionActive = false; }
                             lastDatagramInfo = new { length = data.Length, time = receiveTime, result = "SPP原包已独立留存；未参与遥测解码" };
                             return;
@@ -349,6 +360,7 @@ namespace TelemetryMonitor
                             historyRecord.PacketId = failedDefinition.Id;
                             historyRecord.PacketName = failedDefinition.Name;
                             historyRecord.Apid = failedDefinition.Apid;
+                            ArchiveHistorySpp(historyRecord, data, (route ?? rejectedRoute).Offset);
                         }
                         historyRecord.Status = unrecognized ? "UNRECOGNIZED" : "INVALID";
                         historyRecord.Reason = parseError;
@@ -368,7 +380,7 @@ namespace TelemetryMonitor
                     return;
                 }
                 src.LastValid = DateTime.UtcNow; src.OfflineConditionActive = false;
-                FillHistoryPacket(historyRecord, p);
+                FillHistoryPacket(historyRecord, p, data);
                 if (historyRecord != null) historyRecord.Status = "VALID_NEW";
                 string key = ip + ":" + p.Apid + (NativeDecoder ? ":" + p.PacketId : "");
                 SequenceTracker tracker;

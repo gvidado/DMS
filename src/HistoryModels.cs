@@ -40,6 +40,12 @@ namespace TelemetryMonitor
         public string SourceIP="",DestinationIP="",Direction="",Mode="",PacketId="",PacketName="",Status="",Reason="",PayloadBase64="",PayloadSha="";
         public int SourcePort,DestinationPort,OuterSourceId=-1,Apid=-1,Sequence=-1;
         public long CaptureFrame;
+        public string PayloadFormat = "";
+        public int StoredPayloadLength;
+        internal string ArchivedPayloadFormat
+        {
+            get { return String.IsNullOrEmpty(PayloadBase64) ? "" : PayloadFormat == "SPP" ? "SPP" : "UDP"; }
+        }
         public HistoryValue[] Samples;
         public object Data;
         internal int EstimatedBytes=1024;

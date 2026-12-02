@@ -25,9 +25,9 @@ namespace TelemetryMonitor
         private long rawSppNextId,rawSppRevision;
         private int RawSppRetained {get{return rawSppById.Count;}}
         // Called after the listener's IP whitelist, before any decoder checksum/duplicate filtering.
-        private bool CaptureRawSpp(byte[] bytes,string ip,bool replay,int port,long captureFrame,out bool valid,out Packet parsed)
+        private bool CaptureRawSpp(byte[] bytes,string ip,bool replay,int port,long captureFrame,out bool valid,out Packet parsed,out PacketRoute matchedRoute)
         {
-            valid=false;parsed=null;
+            valid=false;parsed=null;matchedRoute=null;
             EnsureRuntimeIndexes();
             if (runtimeRawEnabled == 0) return false;
             var route=PacketCodec.Resolve(bytes,ip,RuntimeRouteCandidates(bytes,true));
@@ -43,6 +43,7 @@ namespace TelemetryMonitor
                 if (apidOnly != null) route = new PacketRoute { Definition = apidOnly, Offset = apidOnly.SppOffset < 0 ? 6 : apidOnly.SppOffset };
             }
             if(route.Definition==null)return false;
+            matchedRoute=route;
             var definition=route.Definition;int offset=route.Offset;
             bool checksum=SppChecksum.Verify(bytes,offset,bytes.Length-offset);
             int length=bytes.Length-offset;bool onlyApid=definition.OuterSourceId<0;

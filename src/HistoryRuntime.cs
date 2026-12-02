@@ -35,7 +35,12 @@ namespace TelemetryMonitor
         {
             if(History==null||historySession.Length==0)return;long commandRevision=Outgoing.Commands.BindingRevision;
             if(!force&&historySettings==Config&&historyDecoderRevision==DecoderRevision&&historyRulesRevision==continuous.Revision&&historyTCRevision==commandBindingRevision&&historyCommandRevision==commandRevision)return;
-            var record=History.Record("CONFIG",session:historySession);if(historyImportConfig.Length>0)record.Id=historyImportConfig;record.Experiment=historySessionExperiment;record.Data=HistoryJson.Decode<HistoryConfigurationSnapshot>(HistoryJson.Encode(new HistoryConfigurationSnapshot{Listener=Config,Decoder=decoder,Rules=continuous,TCBindings=tcBindings,Commands=Outgoing.Commands.BindingEntries(),Parameters=Catalog.ToArray()}));record.EstimatedBytes=Catalog.Count*1024+65536;
+            var record=History.Record("CONFIG",session:historySession);if(historyImportConfig.Length>0)record.Id=historyImportConfig;record.Experiment=historySessionExperiment;record.Data=HistoryJson.Decode<HistoryConfigurationSnapshot>(HistoryJson.Encode(new HistoryConfigurationSnapshot{Listener=Config,Decoder=decoder,Rules=continuous,TCBindings=tcBindings,Commands=Outgoing.Commands.BindingEntries().Select(command => new
+            {
+                command.Number, command.Name, command.DestinationIP, command.DestinationIPs,
+                command.Length, command.FirstSeenUtc, command.Categories, command.Aliases,
+                command.STC, command.InterfaceBytes, command.FormatIssue
+            }).ToArray(),Parameters=Catalog.ToArray()}));record.EstimatedBytes=Catalog.Count*1024+65536;
             History.Enqueue(record);historyConfiguration=record.Id;historySettings=Config;historyDecoderRevision=DecoderRevision;historyRulesRevision=continuous.Revision;historyTCRevision=commandBindingRevision;historyCommandRevision=commandRevision;PublishHistoryContext();
         }
         private void BeginHistorySession(string mode,string experiment="")
@@ -88,7 +93,7 @@ namespace TelemetryMonitor
             var record=History.Record("PACKET",stamp,historySession,historyConfiguration);
             if(historyImportId.Length>0)record.Id=HistoryText.Hash(historyImportId+"/"+historyImportOffset).Substring(0,32);
             record.Experiment=historySessionExperiment;record.SourceIP=ip;record.SourcePort=port;record.DestinationIP=destination??"";record.DestinationPort=Config.UdpPort;record.Direction="RECEIVE";record.Mode=simulated?historySessionMode:"LIVE_UDP";
-            record.PayloadBytes=data;record.EstimatedBytes=data.Length*2+1024;record.Status="UNRECOGNIZED";record.CaptureFrame=captureFrame;record.Data=new{payloadLength=data.Length,listenerBind=Config.BindAddress,captureFrame,sourceFile=historyImportFile,sourceSha256=historyImportHash,sourceOffset=historyImportOffset.ToString()};
+            record.Status="UNRECOGNIZED";record.CaptureFrame=captureFrame;record.Data=new{payloadLength=data.Length,listenerBind=Config.BindAddress,captureFrame,sourceFile=historyImportFile,sourceSha256=historyImportHash,sourceOffset=historyImportOffset.ToString()};
             if(data.Length>=2)record.OuterSourceId=Protocol.U16(data,0);
             return record;
         }
@@ -118,9 +123,27 @@ namespace TelemetryMonitor
                 receipts.Remove(found);
             }
         }
-        private void FillHistoryPacket(HistoryRecord record,Packet packet)
+        private void FillHistoryPacket(HistoryRecord record, Packet packet, byte[] data)
         {
-            if(record==null||packet==null)return;record.PacketId=packet.PacketId??"";record.PacketName=packet.PacketName??"";record.Apid=packet.Apid;record.Sequence=packet.Sequence;
+            if (record == null || packet == null) return;
+            record.PacketId = packet.PacketId ?? "";
+            record.PacketName = packet.PacketName ?? "";
+            record.Apid = packet.Apid;
+            record.Sequence = packet.Sequence;
+            ArchiveHistorySpp(record, data, packet.Offset);
+        }
+        private static void ArchiveHistorySpp(HistoryRecord record, byte[] data, int offset)
+        {
+            if (offset < 0 || offset > data.Length - 6) return;
+            int length = Math.Min(data.Length - offset, Protocol.U16(data, offset + 4) + 7);
+            // Hold only the identified SPP range in the archive queue. The network envelope
+            // and any bytes beyond the SPP length field are outside historical retention.
+            var spp = new byte[length];
+            Buffer.BlockCopy(data, offset, spp, 0, length);
+            record.PayloadBytes = spp;
+            record.PayloadFormat = "SPP";
+            record.StoredPayloadLength = length;
+            record.EstimatedBytes += length * 2;
         }
         private static HistoryValue HistorySample(Reading reading)
         {return new HistoryValue{ParameterId=reading.Id,Value=reading.EngineeringText,ValueKind=reading.EngineeringKind,Hex=reading.HexSource,Raw=reading.Raw,Quality=reading.Status,Diagnostic=reading.Diagnostic};}
@@ -140,7 +163,7 @@ namespace TelemetryMonitor
         {
             var storage=History;if(storage==null||(!storage.RecordingEnabled&&historyImportId.Length==0))return;var stamp=EventStamp.At(capture.ObservedMonotonic,capture.Time,capture.CaptureTimeKnown?(evidence=="PCAP_IMPORT_CAPTURE"?"PCAP_CAPTURE":"NPCAP_CAPTURE"):"UNKNOWN_CAPTURE_TIME");
             var context=historyContext;var record=storage.Record("COMMAND_CAPTURE",stamp,context.Session,context.Configuration);record.Id=capture.HistoryEventId;
-            record.Experiment=context.Experiment;record.Direction="SEND_CAPTURE";record.Mode=mode;record.SourceIP=capture.SourceIP;record.SourcePort=capture.SourcePort;record.DestinationIP=capture.DestinationIP;record.DestinationPort=capture.DestinationPort;record.PayloadBase64=Convert.ToBase64String(capture.Payload);record.PayloadSha=HistoryText.Hash(capture.Payload);record.EstimatedBytes=capture.Payload.Length*2+2048;record.Status="OBSERVED";
+            record.Experiment=context.Experiment;record.Direction="SEND_CAPTURE";record.Mode=mode;record.SourceIP=capture.SourceIP;record.SourcePort=capture.SourcePort;record.DestinationIP=capture.DestinationIP;record.DestinationPort=capture.DestinationPort;record.PayloadSha=HistoryText.Hash(capture.Payload);record.Status="OBSERVED";
             var matches=Outgoing.Commands.MatchingEntries(capture.Payload);string kind=ObservedCommands.DestinationKind(capture.DestinationIP);
             var codes=new HashSet<string>();var names=new HashSet<string>();
             foreach(var command in matches)
@@ -155,8 +178,8 @@ namespace TelemetryMonitor
         internal void HistoryTransmission(CommandTransmissionRecord transmission)
         {
             var storage=History;if(storage==null||!storage.RecordingEnabled)return;var stamp=transmission.ObservedMonotonic>0?EventStamp.At(transmission.ObservedMonotonic,basis:"LOCAL_SEND_RESULT"):EventStamp.Now(basis:"LOCAL_SEND_RESULT");
-            var context=historyContext;var record=storage.Record("COMMAND_SEND",stamp,context.Session,context.Configuration);if(context.Session.Length>0)record.Experiment=context.Experiment;record.Id=transmission.historyEventId;record.Direction="SEND_ATTEMPT";record.Mode="LIVE_UDP";record.SourceIP=transmission.sourceIP;record.SourcePort=transmission.sourcePort;record.DestinationIP=transmission.destinationIP;record.DestinationPort=transmission.destinationPort;record.PayloadBase64=transmission.length==0?"":Convert.ToBase64String(PacketCodec.Hex(transmission.hex));record.Status=transmission.success?"SENT":"SEND_FAILED";record.Reason=transmission.error??"";record.EstimatedBytes=transmission.length*2+2048;
-            record.PayloadSha=HistoryText.Hash(Convert.FromBase64String(record.PayloadBase64));record.Data=new{evidence="LOCAL_SEND_RESULT",verified=transmission.success,success=transmission.success,codes=String.IsNullOrEmpty(transmission.code)?new string[0]:new[]{transmission.code},names=new[]{transmission.name},actor=transmission.actor,payloadLength=transmission.length,sentBytes=transmission.sentBytes};
+            var context=historyContext;var record=storage.Record("COMMAND_SEND",stamp,context.Session,context.Configuration);if(context.Session.Length>0)record.Experiment=context.Experiment;record.Id=transmission.historyEventId;record.Direction="SEND_ATTEMPT";record.Mode="LIVE_UDP";record.SourceIP=transmission.sourceIP;record.SourcePort=transmission.sourcePort;record.DestinationIP=transmission.destinationIP;record.DestinationPort=transmission.destinationPort;record.Status=transmission.success?"SENT":"SEND_FAILED";record.Reason=transmission.error??"";
+            record.PayloadSha=HistoryText.Hash(transmission.length==0?new byte[0]:PacketCodec.Hex(transmission.hex));record.Data=new{evidence="LOCAL_SEND_RESULT",verified=transmission.success,success=transmission.success,codes=String.IsNullOrEmpty(transmission.code)?new string[0]:new[]{transmission.code},names=new[]{transmission.name},actor=transmission.actor,payloadLength=transmission.length,sentBytes=transmission.sentBytes};
             SetHistoryCaptureTime(record,false);if(transmission.success)AddHistoryTiming(record,true,false);storage.Enqueue(record);
         }
         internal void HistoryExperimentChanged()

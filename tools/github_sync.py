@@ -127,7 +127,7 @@ def prepare(project,repo,include_dsh=False,release_executable=None):
                 copy('dsh-plugin/'+rel.as_posix(),file)
     for name,value in defaults.items():put('config.example/'+name,(json.dumps(value,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
     notes_path=project/'说明'/('V'+v+'更新说明.md')
-    for file in sorted(set((project/'说明').glob('V0.10.*说明.md')) | {notes_path}):
+    for file in sorted(set((project/'说明').glob('V0.10.*说明.md')) | set((project/'说明').glob('V1.*更新说明.md')) | {notes_path}):
         copy('说明/'+file.name,file)
     # Avoid historical manuals, user materials and the local migration document.
     template=(project/'tools/github_README.template.md').read_text('utf-8')
