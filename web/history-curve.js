@@ -202,15 +202,10 @@ window.HistoryCurveUI=(()=>{
       if(point)showPin(point);
     }
   }
-  function prettyTime(value){return String(value||'').replace('T',' ').replace(/\+08:00$/,'');}
   function readout(item){
-    const {point,series}=item;
-    const lines=[series.label,'X  '+(data.timeAxis?prettyTime(point.time):point.xValue),'Y  '+point.yValue];
-    if(!data.timeAxis){
-      lines.push('采样时间  '+prettyTime(point.time));
-      if(point.xTime!==point.time&&point.xTime)lines.push('X 采样时间  '+prettyTime(point.xTime));
-    }
-    return lines.join('\n');
+    const {point}=item;
+    const [date,time]=point.time.replace(/\+08:00$/,'').split('T');
+    return ['X  '+(data.timeAxis?time:point.xValue),'Y  '+point.yValue,date,time.slice(0,8)].join('\n');
   }
   function place(box,x,y){
     const gap=12;
