@@ -191,6 +191,12 @@ namespace TelemetryMonitor
                 Check(BeijingTime.Format(utc)=="2026-02-01 02:22:33.000","Beijing display crosses date boundaries correctly");
                 Check(DateTimeOffset.Parse(BeijingTime.Iso(utc)).UtcDateTime==utc&&BeijingTime.Iso(utc).EndsWith("+08:00"),"explicit Beijing offset preserves the original instant");
                 Check(BeijingTime.Format(BeijingTime.At(utc))==BeijingTime.Format(utc),"formatting an already-converted Beijing value never adds eight hours twice");
+                var curveCells = new[] { new[] { "跳过 ] \" \\", "text", "有效" }, null,
+                    new[] { "9007199254740993", "integer", "有效" } };
+                var curveFrame = new CompactCurveFrame(System.Text.Encoding.UTF8.GetBytes("\0 " + HistoryJson.Encode(curveCells)), 1);
+                var curveCell = curveFrame.Read(2);
+                Check(curveCell.SequenceEqual(curveCells[2]) && curveFrame.Read(3) == null,
+                    "projected history curve cells skip nulls and escaped text and preserve exact integers");
                 Console.WriteLine("All " + count + " protocol checks passed."); return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }

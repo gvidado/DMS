@@ -12,6 +12,15 @@ namespace TelemetryMonitor
         internal long Ticks;
         internal double Value;
         internal string Text;
+
+        internal static HistoryCurveSample Create(long ticks, string text, string kind, string quality)
+        {
+            double value;
+            if (quality != "有效" || (kind != "integer" && kind != "number") ||
+                !Double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+                Double.IsNaN(value) || Double.IsInfinity(value)) return null;
+            return new HistoryCurveSample { Ticks = ticks, Text = text, Value = value };
+        }
     }
 
     internal sealed class HistoryCurvePoint
@@ -145,18 +154,8 @@ namespace TelemetryMonitor
                 value=matches[0].Value;
             }
             var sample=value as Dictionary<string,object>;
-            if(sample==null||Convert.ToString(sample["quality"])!="有效")return null;
-            string kind=Convert.ToString(sample["valueKind"]),text=Convert.ToString(sample["value"],CultureInfo.InvariantCulture);
-            double number;
-            if((kind!="integer"&&kind!="number")||!Double.TryParse(text,NumberStyles.Float,CultureInfo.InvariantCulture,out number)||
-                Double.IsNaN(number)||Double.IsInfinity(number))return null;
-            return new HistoryCurveSample{Ticks=ticks,Value=number,Text=text};
-        }
-
-        private IEnumerable<Dictionary<string,object>> CompactCurveRows(HistoryQuery query,Action check)
-        {
-            foreach(var hit in compactHistory.Scan(root,ActiveHistorySettings,query,new CompactHistoryCursor(),null,false,unlimited:true,check:check,deadline:HistoryPostgresClient.Deadline(35)))
-                yield return hit.Row;
+            return sample == null ? null : HistoryCurveSample.Create(ticks, Convert.ToString(sample["value"], CultureInfo.InvariantCulture),
+                Convert.ToString(sample["valueKind"]), Convert.ToString(sample["quality"]));
         }
 
         private IEnumerable<Dictionary<string,object>> LegacyCurveRows(HistoryQuery query)
@@ -200,34 +199,49 @@ namespace TelemetryMonitor
             {
                 // Bound the combined display size without removing any selected series.
                 int perSeries=Math.Max(6,Math.Min(HistoryCurve.DefaultPointLimit,24000/references.Length));
-                var curves=references.ToDictionary(reference=>reference,
-                    reference=>new HistoryCurve(start,end,x.Length==0,tolerance,perSeries),StringComparer.Ordinal);
+                var curves=references.Select(reference=>new HistoryCurve(start,end,x.Length==0,tolerance,perSeries)).ToArray();
                 var stopwatch=Stopwatch.StartNew();
                 Action check=()=>
                 {
                     if(stopwatch.Elapsed.TotalSeconds>35)throw new InvalidOperationException("绘图查询用时较长，请缩短时间范围后再试");
                 };
-                foreach(var row in query.Legacy?LegacyCurveRows(query):CompactCurveRows(query,check))
+                if (query.Legacy)
                 {
-                    if(query.Legacy)check();
-                    long ticks=Int64.Parse(Convert.ToString(row["eventTicks"]),CultureInfo.InvariantCulture);
-                    var horizontal=NumericCurveValue(row,x,ticks,xSource);
-                    if(horizontal==null&&!query.Legacy)
+                    foreach (var row in LegacyCurveRows(query))
                     {
-                        // A time-based row or a row without X only affects the Y values actually present.
-                        var values=(Dictionary<string,object>)row["values"];
-                        foreach(string reference in values.Keys)
-                        {
-                            HistoryCurve curve;
-                            if(curves.TryGetValue(reference,out curve))
-                                curve.Add(ticks,null,NumericCurveValue(row,reference,ticks,ySource));
-                        }
+                        check();
+                        long ticks=Int64.Parse(Convert.ToString(row["eventTicks"]),CultureInfo.InvariantCulture);
+                        var horizontal=NumericCurveValue(row,x,ticks,xSource);
+                        for (int i = 0; i < curves.Length; i++)
+                            curves[i].Add(ticks, horizontal, NumericCurveValue(row, references[i], ticks, ySource));
                     }
-                    else
-                        foreach(string reference in references)
-                            curves[reference].Add(ticks,horizontal,NumericCurveValue(row,reference,ticks,ySource));
                 }
-                var series=references.Select(reference=>HistoryCurveSeries.Finish(reference,curves[reference])).ToArray();
+                else
+                {
+                    var axes = new Dictionary<string, int>(StringComparer.Ordinal);
+                    for (int i = 0; i < references.Length; i++) axes.Add(references[i], i);
+                    int horizontalIndex = -1;
+                    if (x.Length != 0 && !axes.TryGetValue(x, out horizontalIndex)) axes.Add(x, horizontalIndex = axes.Count);
+                    compactHistory.VisitCurveFrames(root, ActiveHistorySettings, query, axes, check, (ticks, samples) =>
+                    {
+                        HistoryCurveSample horizontal;
+                        if (samples.TryGetValue(horizontalIndex, out horizontal) && horizontal != null)
+                        {
+                            for (int i = 0; i < curves.Length; i++)
+                            {
+                                HistoryCurveSample vertical;
+                                samples.TryGetValue(i, out vertical);
+                                curves[i].Add(ticks, horizontal, vertical);
+                            }
+                        }
+                        else
+                        {
+                            foreach (var sample in samples)
+                                if (sample.Key < curves.Length) curves[sample.Key].Add(ticks, null, sample.Value);
+                        }
+                    });
+                }
+                var series=references.Select((reference,index)=>HistoryCurveSeries.Finish(reference,curves[index])).ToArray();
                 if(single)return series[0];
                 var plotted=series.Where(item=>item.points.Length>0).ToArray();
                 return new
