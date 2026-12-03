@@ -95,9 +95,16 @@ namespace TelemetryMonitor
         public List<string> Selection(Session s) { lock (Gate) return User(s).Selected.ToList(); }
         public List<string> ResolveSelection(Session s, List<Parameter> catalog)
         {
+            HashSet<string> trendIds;
+            return ResolveSelection(s, catalog, out trendIds);
+        }
+        internal List<string> ResolveSelection(Session s, List<Parameter> catalog, out HashSet<string> trendIds)
+        {
             lock (Gate)
             {
-                return CachedSelection(User(s),catalog);
+                var selection = CachedSelection(User(s), catalog);
+                trendIds = selection.TrendIds;
+                return new List<string>(selection.Resolved);
             }
         }
         public void Select(Session s, List<string> ids)

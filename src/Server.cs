@@ -53,13 +53,19 @@ namespace TelemetryMonitor
             long next = 0;
             while (running && auth.Find(session.Token) != null)
             {
-                var selected = auth.ResolveSelection(session, liveMonitor.Catalog);
-                WriteLiveEvent(response, "", liveMonitor.Snapshot(selected, cursor));
+                WriteLiveEvent(response, "", LiveDisplaySnapshot(liveMonitor, session, cursor));
                 next += DisplayRefreshMilliseconds;
                 long now = clock.ElapsedMilliseconds;
                 if (next <= now) next = now + DisplayRefreshMilliseconds;
                 Thread.Sleep((int)(next - now));
             }
+        }
+
+        private object LiveDisplaySnapshot(Monitor liveMonitor, Session session, Monitor.LiveReadingCursor cursor = null)
+        {
+            HashSet<string> trendIds;
+            var selected = auth.ResolveSelection(session, liveMonitor.Catalog, out trendIds);
+            return liveMonitor.Snapshot(selected, cursor, trendIds);
         }
 
         private static void WriteLiveEvent(HttpListenerResponse response, string prefix, object data)
@@ -169,7 +175,7 @@ namespace TelemetryMonitor
                 if (path == "/api/config" && req.HttpMethod == "GET")
                 { lock (monitor.Gate) Json(res, monitor.Config, 200); return; }
                 if (path == "/api/state" && req.HttpMethod == "GET")
-                { Json(res, monitor.Snapshot(auth.ResolveSelection(session, monitor.Catalog)), 200); return; }
+                { Json(res, LiveDisplaySnapshot(monitor, session), 200); return; }
                 if (path == "/api/telemetry/history" && req.HttpMethod == "GET")
                 { Json(res, monitor.ReadEngineeringHistory(Query(req, "reference"), Query(req, "parameterId"), Query(req, "sourceIP")), 200); return; }
                 if (path == "/api/packet" && req.HttpMethod == "GET")

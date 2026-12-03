@@ -21,12 +21,15 @@ try{
  browser=await chromium.launch({headless:true,channel:'msedge'});const context=await browser.newContext({viewport:{width:1600,height:1100}}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  await page.goto(base);await page.locator('#login-screen').waitFor({state:'visible'});await page.locator('#login-username').fill('layoutqa');await page.locator('#login-name').fill('布局验证');await page.locator('#login-password').fill(password);await page.locator('#login-submit').click();await page.locator('#workspace').waitFor({state:'visible'});
  const original=await page.evaluate(()=>api('parameter-displays'));check(original.Screens[0].Boxes[0].Parameters.length===3,'legacy selected parameters migrate into the first screen without losing selection');
+ check(original.Screens[0].Boxes[0].ShowTrend===false,'legacy layouts default to hiding the trend column');
  const diskBefore=JSON.parse(await readFile(join(temporary,'data','accounts.json'),'utf8'));check(!diskBefore[0].DisplayLayout,'viewing the migration does not silently rewrite user accounts');
  await page.evaluate(()=>navigate('parameters',true));await page.locator('#pd-monitor-canvas .pd-box').waitFor();
  check(!await page.locator('.page-heading').isVisible()&&await page.locator('#listen-button').isVisible()&&await page.locator('#view-parameters h2').count()===0,'real-time page contains only parameter boxes, with the shared reception control in the top bar');
  const tabs=await page.locator('#pd-screen-tabs').boundingBox(),canvas=await page.locator('#pd-monitor-canvas').boundingBox();check(tabs.x+tabs.width<=canvas.x+1,'screen selector is at the left');
  await page.evaluate(()=>navigate('overview',true));check(await page.locator('#listen-button').isVisible()&&await page.locator('#metric-received').isVisible()&&await page.locator('#device-address').isVisible()&&await page.locator('#recent-events').isVisible(),'reception controls, metrics, data source and events remain available in overview');
  await page.evaluate(()=>navigate('parameter-displays',true));await page.locator('#pd-properties').click();await page.locator('[data-pd-property="style"]').click();await page.locator('#pd-columns').fill('1');await page.locator('#pd-columns').dispatchEvent('change');await page.locator('#pd-font').fill('22');await page.locator('#pd-font').dispatchEvent('change');
+ await page.locator('#pd-trend').check();
+ check(await page.locator('#pd-editor-canvas canvas.pd-trend').count()===3,'switching on trends immediately adds a chart for each parameter in the preview');
  check(await page.locator('.page-footer').evaluate(el=>el.getBoundingClientRect().top>document.getElementById('view-parameter-displays').getBoundingClientRect().top),'configuration canvas precedes the page footer');
  await page.locator('#pd-add-box').click();const second=page.locator('#pd-editor-canvas .pd-box').last();const secondId=await second.getAttribute('data-box-id');
  await page.locator('[data-pd-property="geometry"]').click();for(const [id,value] of [['pd-x','950'],['pd-y','50'],['pd-width','400'],['pd-height','300']]){await page.locator('#'+id).fill(value);await page.locator('#'+id).dispatchEvent('change');}
@@ -37,11 +40,15 @@ try{
  const resize=await second.locator('.pd-resize').boundingBox();await page.mouse.move(resize.x+12,resize.y+12);await page.mouse.down();await page.mouse.move(resize.x-250,resize.y-250,{steps:6});await page.mouse.up();const minimum=await second.boundingBox();check(minimum.width===300&&minimum.height===180,'drag resizing enforces 300 by 180 pixel minimum');
  await page.locator('#pd-save').click();await until(()=>page.locator('#pd-save-state').textContent().then(t=>t==='配置已保存'));
  const saved=await page.evaluate(()=>api('parameter-displays'));check(saved.Screens[0].Boxes.length===2&&saved.Screens[0].Boxes[0].FontSize===22&&saved.Screens[0].Boxes[1].FontSize===18,'box layout and styles save independently');
+ check(saved.Screens[0].Boxes[0].ShowTrend&&!saved.Screens[0].Boxes[1].ShowTrend,'trend visibility saves independently for each parameter box');
  await page.locator('#pd-add-screen').click();await page.locator('#pd-screen-name').fill('姿态监视');await page.locator('#pd-screen-name').dispatchEvent('change');await page.locator('#pd-add-box').click();await page.locator('[data-pd-property="parameters"]').click();await page.locator('#pd-select-parameters').click();await page.locator('#catalog-options input').last().check();await page.locator('#save-selection').click();await page.locator('#pd-save').click();await until(()=>page.locator('#pd-save-state').textContent().then(t=>t==='配置已保存'));
  check((await page.evaluate(()=>api('selection'))).length===3,'live subscription covers the union of all screen parameters');
  await page.evaluate(()=>navigate('parameters',true));await page.locator('#pd-screen-tabs button').last().click();check(await page.locator('#pd-monitor-canvas .pd-box').count()===1&&await page.locator('#pd-monitor-canvas [data-parameter-id="test/B1"]').count()===1,'screen switching uses that screen\'s saved boxes');
  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});check(await page.locator('#pd-screen-tabs button.active').textContent()==='姿态监视','browser refresh restores the current screen');
  await page.locator('#pd-screen-tabs button').first().click();await page.evaluate(()=>api('control',{action:'start'}));await send(1,979);await until(()=>page.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-value').textContent().then(t=>t==='9.79'),'UDP live update');
+ const trend=page.locator('#pd-monitor-canvas .pd-box').first().locator('[data-parameter-id="test/A1"] .pd-trend');
+ check(await trend.isVisible()&&await page.locator('#pd-monitor-canvas .pd-box').last().locator('.pd-trend').count()===0,'the monitor renders trends only in the opted-in box');
+ await until(()=>trend.getAttribute('aria-label').then(label=>label?.includes('最近 1 个')),'first sparkline sample');
  const size1=await page.locator('#pd-monitor-canvas .pd-box').first().boundingBox();await send(2,980);await until(()=>page.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-value').textContent().then(t=>t==='9.8'));const size2=await page.locator('#pd-monitor-canvas .pd-box').first().boundingBox();check(size1.width===size2.width&&size1.height===size2.height,'actual UDP engineering values update without changing box size');
  check(/03\s?D4/i.test(await page.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-hex').textContent()),'hex source remains enabled by default');
  await until(()=>page.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .status-tag').textContent().then(t=>t==='过期'));await send(3,979);await until(()=>page.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .status-tag').textContent().then(t=>t==='有效'));check(true,'stale quality recovers on fresh incoming telemetry');
@@ -59,6 +66,15 @@ try{
    await send(4+i,value);
  }
  await until(()=>valueCell.textContent().then(t=>t==='11.18'),'last 160 ms UDP value');
+ await until(()=>trend.getAttribute('aria-label').then(label=>label?.includes('最近 10 个')),'full sparkline window');
+ const received=await page.evaluate(async()=>(await api('state')).rows.find(r=>r.id==='test/A1').trend);
+ check(received?.length===10&&received.every((value,i)=>Math.abs(value-(1109+i)/100)<1e-10),'the server supplies exactly the latest ten engineering values in reception order');
+ const spark=await trend.evaluate(canvas=>{
+   const {width,height}=canvas,pixels=canvas.getContext('2d').getImageData(0,0,width,height).data;
+   return {inkRows:Array.from({length:height},(_,y)=>pixels.slice(y*width*4,(y+1)*width*4).some((value,i)=>i%4===3&&value>200)).filter(Boolean).length,
+     height:canvas.getBoundingClientRect().height,rowHeight:canvas.closest('tr').getBoundingClientRect().height};
+ });
+ check(spark.inkRows>10&&spark.height===24&&Math.abs(spark.rowHeight-54)<1,'live trend draws recent samples and keeps a fixed row height');
  const displayed=await page.evaluate(()=>window.telemetryPaints);
  const delays=displayed.filter(p=>sent.has(p.value)).map(p=>p.at-sent.get(p.value)).sort((a,b)=>a-b);
  const p95=delays[Math.ceil(delays.length*.95)-1];
@@ -126,6 +142,10 @@ try{
  await page.locator('#pd-save').click();await page.waitForFunction(()=>!document.getElementById('pd-save').disabled);
  check((await page.evaluate(()=>api('parameter-displays'))).Screens[0].Boxes[0].RowHeight===withoutHex,
    'recommended row height persists through the normal layout save API');
+ await page.locator('#pd-trend').uncheck();await page.locator('#pd-save').click();
+ await page.waitForFunction(()=>!document.getElementById('pd-save').disabled);
+ await page.evaluate(()=>navigate('parameters',true));
+ check(await page.locator('#pd-monitor-canvas .pd-trend').count()===0,'disabling trends removes the column from the monitor');
  await page.screenshot({path:join(dirname(resolve(process.argv[3])),'row-height-guidance.png'),fullPage:true});
  assert.deepEqual(errors,[]);check(true,'layout editing, reception and refresh have no JavaScript errors');
  await writeFile(join(dirname(resolve(process.argv[3])),'parameter-display-browser-report.json'),JSON.stringify({checks:checks.length,details:checks},null,2));

@@ -520,17 +520,22 @@ namespace TelemetryMonitor
             }
         }
 
-        private sealed class LiveSnapshotRow
+        private class LiveSnapshotRow
         {
             public string id, value, raw, hexSource, status, time;
             public int? sequence;
             internal DateTime ReceivedAt;
+        }
+        private sealed class LiveTrendSnapshotRow : LiveSnapshotRow
+        {
+            public double[] trend;
         }
 
         internal sealed class LiveReadingCursor
         {
             internal long Revision, Generation;
             internal List<string> Selection;
+            internal HashSet<string> TrendIds;
             internal Settings Configuration;
             internal string DecoderRevision, Mode;
             internal string[] Status;
@@ -538,7 +543,7 @@ namespace TelemetryMonitor
 
         public object Snapshot(List<string> selected) { return Snapshot(selected, null); }
 
-        internal object Snapshot(List<string> selected, LiveReadingCursor cursor)
+        internal object Snapshot(List<string> selected, LiveReadingCursor cursor, HashSet<string> trendIds = null)
         {
             var rows = new List<LiveSnapshotRow>();
             object snapshot;
@@ -551,6 +556,7 @@ namespace TelemetryMonitor
                 string revision = DecoderRevision;
                 bool partial = cursor != null && cursor.Selection != null && cursor.Generation == generation &&
                     Object.ReferenceEquals(cursor.Configuration, Config) && cursor.DecoderRevision == revision && cursor.Mode == mode &&
+                    Object.ReferenceEquals(cursor.TrendIds, trendIds) &&
                     (Object.ReferenceEquals(cursor.Selection, selected) || cursor.Selection.SequenceEqual(selected));
                 if (cursor != null && !partial) cursor.Status = new string[selected.Count];
                 for (int i = 0; i < selected.Count; i++)
@@ -562,15 +568,28 @@ namespace TelemetryMonitor
                         (Demo || (NativeDecoder ? ReadyFor(id) : Config.MappingConfirmed) ? "待接收" : "待核实");
                     if (partial && cursor.Status[i] == status && (!received || value.DisplayRevision <= cursor.Revision)) continue;
                     if (cursor != null) cursor.Status[i] = status;
-                    rows.Add(received ? new LiveSnapshotRow { id = id, value = value.Value, raw = value.Raw,
-                        hexSource = value.HexSource, status = status, ReceivedAt = value.Time, sequence = value.Sequence } :
-                        new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = status, time = "—" });
+                    if (!received)
+                    {
+                        rows.Add(new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = status, time = "—" });
+                        continue;
+                    }
+                    double[] trend = trendIds != null && trendIds.Contains(id) ? ReadDisplayTrend(value) : null;
+                    LiveSnapshotRow row = trend == null ? new LiveSnapshotRow() : new LiveTrendSnapshotRow { trend = trend };
+                    row.id = id;
+                    row.value = value.Value;
+                    row.raw = value.Raw;
+                    row.hexSource = value.HexSource;
+                    row.status = status;
+                    row.ReceivedAt = value.Time;
+                    row.sequence = value.Sequence;
+                    rows.Add(row);
                 }
                 if (cursor != null)
                 {
                     cursor.Revision = liveReadingRevision;
                     cursor.Generation = generation;
                     cursor.Selection = selected;
+                    cursor.TrendIds = trendIds;
                     cursor.Configuration = Config;
                     cursor.Mode = mode;
                     cursor.DecoderRevision = revision;

@@ -25,7 +25,7 @@ window.ParameterDisplayUI = (() => {
           <label>列数（参数组）<input type="number" id="pd-columns" min="1" max="6" step="1"></label><label>字号 / px<input type="number" id="pd-font" min="12" max="40" step="1"></label>
           <label>行高 / px<input type="number" id="pd-row" min="32" max="120" step="1"></label><label>参数排列<select id="pd-order"><option value="column">按列排列</option><option value="row">按行排列</option></select></label>
           <label>名称列宽 / px<input type="number" id="pd-name-width" min="80" max="500" step="1"></label><label>数值列宽 / px<input type="number" id="pd-value-width" min="70" max="500" step="1"></label>
-        </div><div class="pd-checks"><label><input id="pd-unit" type="checkbox">单位</label><label><input id="pd-status" type="checkbox">数据状态</label><label><input id="pd-time" type="checkbox">接收时间</label><label><input id="pd-hex" type="checkbox">16进制源码</label></div><p id="pd-row-hint" class="pd-row-hint" role="status" aria-live="polite"></p><button id="pd-row-use-minimum" type="button" class="button small">使用建议最小行高</button></div>
+        </div><div class="pd-checks"><label><input id="pd-unit" type="checkbox">单位</label><label><input id="pd-status" type="checkbox">数据状态</label><label><input id="pd-time" type="checkbox">接收时间</label><label><input id="pd-hex" type="checkbox">16进制源码</label><label><input id="pd-trend" type="checkbox">趋势曲线</label></div><p id="pd-row-hint" class="pd-row-hint" role="status" aria-live="polite"></p><button id="pd-row-use-minimum" type="button" class="button small">使用建议最小行高</button></div>
         <div data-pd-pane="parameters" class="hidden"><div class="pd-pick-actions"><button type="button" id="pd-select-parameters" class="button small primary">选择参数</button><button type="button" id="pd-clear-box" class="button small">清空本框参数</button></div><p id="pd-picked-count" class="muted small-text"></p><div id="pd-picked" class="pd-picked"></div></div>
       </section>
     </div>
@@ -128,22 +128,55 @@ window.ParameterDisplayUI = (() => {
     const p=app.definitions.get(id),r=(latestRows||new Map()).get(id);let status=r?.status||'待接收';
     if(!p)status='参数已失配';else if(!isActive(p))status='未启用布局';
     if(app.state&&!app.connected)status='连接中断';
-    const valid=p&&isActive(p);return{p,r,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':''};
+    const valid=p&&isActive(p);return{p,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':'',trend:valid?r?.trend:null};
   }
   let latestRows=new Map(),lastConnected=null;
   const entriesByParameter=new WeakMap();
   function updateCell(entry){
-    const {p,r,status,value,time,hex}=reading(entry.id);
+    const {p,status,value,time,hex,trend}=reading(entry.id);
     setNode(entry.value,value);if(entry.hex)setNode(entry.hex,hex?'HEX '+hex:'');if(entry.time)setNode(entry.time,time);
     if(entry.status){setNode(entry.status,status);const cls='status-tag '+statusClass(status);if(entry.status.className!==cls)entry.status.className=cls;}
+    if(entry.chart)drawTrend(entry,trend,status==='有效');
     if(entry.name&&(!entry.metadataReady||entry.parameter!==p)){entry.parameter=p;entry.metadataReady=true;setNode(entry.name,p?.Name||'参数未找到');setNode(entry.code,p?parameterReference(p):entry.id);if(entry.unit)setNode(entry.unit,p?.Unit||'—');}
+  }
+  function drawTrend(entry,samples,valid){
+    if(entry.trendSamples===samples&&entry.trendValid===valid)return;
+    entry.trendSamples=samples;entry.trendValid=valid;
+    const canvas=entry.chart,ctx=canvas.getContext('2d'),{width,height}=canvas;
+    if(!ctx)return;
+    ctx.clearRect(0,0,width,height);
+    const count=samples?.length||0;
+    if(!count){
+      canvas.setAttribute('aria-label','趋势曲线暂无有效数值');
+      ctx.fillStyle='#b6c7ce';ctx.fillRect((width-20)/2,height/2-1,20,2);
+      return;
+    }
+    canvas.setAttribute('aria-label','最近 '+count+' 个有效数值的趋势'+(valid?'':'（当前数据非有效）'));
+    const low=Math.min(...samples),high=Math.max(...samples),span=high-low;
+    const scale=Number.isFinite(span)?1:Math.max(Math.abs(low),Math.abs(high));
+    const range=high/scale-low/scale,padding=6,bottom=height-padding;
+    const x=i=>count===1?width/2:padding+i*(width-2*padding)/(count-1);
+    const y=value=>range?bottom-(value/scale-low/scale)/range*(height-2*padding):height/2;
+    const trace=()=>{
+      ctx.beginPath();
+      ctx.moveTo(x(0),y(samples[0]));
+      for(let i=1;i<count;i++)ctx.lineTo(x(i),y(samples[i]));
+    };
+    if(count>1){
+      trace();ctx.lineTo(x(count-1),bottom);ctx.lineTo(x(0),bottom);ctx.closePath();
+      ctx.fillStyle=valid?'#148d9520':'#7c96a418';ctx.fill();
+      trace();ctx.strokeStyle=valid?'#148d95':'#7c96a4';
+      ctx.lineJoin='round';ctx.lineCap='round';ctx.lineWidth=3;ctx.stroke();
+    }
+    ctx.beginPath();ctx.arc(x(count-1),y(samples[count-1]),3,0,2*Math.PI);
+    ctx.fillStyle=valid?'#148d95':'#7c96a4';ctx.fill();
   }
   function setNode(el,value){const text=String(value);if(nodeText.get(el)!==text){nodeText.set(el,text);el.textContent=text;el.title=text;}}
   function buildTable(target,b,registry){
     target.replaceChildren();target.style.setProperty('--pd-font',b.FontSize+'px');target.style.setProperty('--pd-row',b.RowHeight+'px');
     if(!b.Parameters.length){target.append(element('p','pd-empty','尚未选择参数'));return;}
     const columns=[['参数名称 / 编码',b.NameWidth],['当前值',b.ValueWidth]];
-    if(b.ShowUnit)columns.push(['单位',52]);if(b.ShowStatus)columns.push(['数据状态',96]);if(b.ShowTime)columns.push(['接收时间',110]);
+    if(b.ShowUnit)columns.push(['单位',52]);if(b.ShowStatus)columns.push(['数据状态',96]);if(b.ShowTime)columns.push(['接收时间',110]);if(b.ShowTrend)columns.push(['趋势曲线',108]);
     target.style.gridTemplateColumns='repeat('+b.Columns+',minmax('+columns.reduce((sum,c)=>sum+c[1],0)+'px,1fr))';
     const count=Math.ceil(b.Parameters.length/b.Columns);
     for(let c=0;c<b.Columns;c++){
@@ -157,6 +190,11 @@ window.ParameterDisplayUI = (() => {
         const entry={id,row:tr,name:element('div','pd-name'),code:element('div','pd-code'),value:element('div','pd-value')};name.append(entry.name,entry.code);value.append(entry.value);
         if(b.ShowHex){entry.hex=element('div','pd-hex');value.append(entry.hex);}tr.append(name,value);
         if(b.ShowUnit){entry.unit=element('td','pd-unit');tr.append(entry.unit);}if(b.ShowStatus){const cell=element('td');entry.status=element('span');cell.append(entry.status);tr.append(cell);}if(b.ShowTime){entry.time=element('td','pd-time');tr.append(entry.time);}
+        if(b.ShowTrend){
+          const cell=element('td');
+          entry.chart=element('canvas','pd-trend');entry.chart.width=192;entry.chart.height=48;
+          entry.chart.setAttribute('role','img');cell.append(entry.chart);tr.append(cell);
+        }
         // A table cell's CSS height alone is only a minimum. Fixed inner viewports
         // prevent long names, engineering values or hex text from expanding a row.
         for(const cell of tr.children){
@@ -230,7 +268,7 @@ window.ParameterDisplayUI = (() => {
     const b=currentBox();if(!b)return;setText('pd-picked-count','本框已选 '+b.Parameters.length+' 项 · 不设数量上限');$('pd-picked').replaceChildren(...b.Parameters.map(id=>{const p=app.definitions.get(id),row=element('div',p?'':'pd-missing'),label=element('span','',p?parameterReference(p)+' · '+p.Name:'参数失配 · '+id),remove=element('button','text-button','移除');remove.type='button';remove.setAttribute('aria-label','移除参数 '+(p?parameterReference(p):id));remove.disabled=busy;remove.addEventListener('click',()=>mutate(()=>{b.Parameters=b.Parameters.filter(value=>value!==id);renderPicked();refreshBox();}));row.append(label,remove);return row;}));
   }
   const fields=[['pd-x','X',0,10000],['pd-y','Y',0,10000],['pd-width','Width',MIN_W,10000],['pd-height','Height',MIN_H,10000],['pd-columns','Columns',1,6],['pd-font','FontSize',12,40],['pd-row','RowHeight',32,120],['pd-name-width','NameWidth',80,500],['pd-value-width','ValueWidth',70,500]];
-  const flags=[['pd-unit','ShowUnit'],['pd-status','ShowStatus'],['pd-time','ShowTime'],['pd-hex','ShowHex']];
+  const flags=[['pd-unit','ShowUnit'],['pd-status','ShowStatus'],['pd-time','ShowTime'],['pd-hex','ShowHex'],['pd-trend','ShowTrend']];
   // Measure display typography only on configuration edits, never on telemetry updates.
   const rowMetrics=element('table','pd-table pd-row-metrics'),metricRow=element('tr'),metricBody=element('tbody');
   rowMetrics.setAttribute('aria-hidden','true');
@@ -239,7 +277,8 @@ window.ParameterDisplayUI = (() => {
     {key:'value',nodes:[element('div','pd-value','9.79'),element('div','pd-hex','HEX 00 00')]},
     {key:'ShowUnit',nodes:[element('span','pd-unit','单位')]},
     {key:'ShowStatus',nodes:[element('span','status-tag','有效')]},
-    {key:'ShowTime',nodes:[element('span','pd-time','12:34:56.789')]}
+    {key:'ShowTime',nodes:[element('span','pd-time','12:34:56.789')]},
+    {key:'ShowTrend',nodes:[element('span','pd-trend')]}
   ];
   for(const column of metricColumns){column.cell=element('td');column.content=element('div','pd-cell-content');column.content.append(...column.nodes);column.cell.append(column.content);metricRow.append(column.cell);}
   metricBody.append(metricRow);rowMetrics.append(metricBody);document.body.append(rowMetrics);
@@ -269,7 +308,7 @@ window.ParameterDisplayUI = (() => {
     for(const [id,key] of fields)$(id).value=b[key];for(const [id,key] of flags)$(id).checked=b[key];$('pd-order').value=b.Order;renderPicked();updateRowHeightHint();
     config.querySelectorAll('[data-pd-pane]').forEach(p=>p.classList.toggle('hidden',p.dataset.pdPane!==property));config.querySelectorAll('[data-pd-property]').forEach(b=>b.classList.toggle('primary',b.dataset.pdProperty===property));
   }
-  function refreshBox(){const b=currentBox();if(!b)return;updateRowHeightHint();const el=[...$('pd-editor-canvas').children].find(el=>el.dataset.boxId===b.Id);if(!el)return;const entries=[];buildTable(el.querySelector('.pd-table-grid'),b,entries);editorCells.set(b.Id,entries);}
+  function refreshBox(){const b=currentBox();if(!b)return;updateRowHeightHint();const el=[...$('pd-editor-canvas').children].find(el=>el.dataset.boxId===b.Id);if(!el)return;const entries=[];buildTable(el.querySelector('.pd-table-grid'),b,entries);editorCells.set(b.Id,entries);entriesByParameter.delete(editorCells);}
   function mutate(action,redraw=false){if(!draft||busy)return;action();mark();if(redraw)renderEditor();}
   function copyBox(){
     const box=currentBox();if(!box||busy||drag)return;

@@ -49,6 +49,7 @@ namespace TelemetryMonitor
         public double FontSize = 18, RowHeight = 54, NameWidth = 150, ValueWidth = 120;
         public string Order = "column";
         public bool ShowUnit = true, ShowStatus = true, ShowTime = true, ShowHex = true;
+        public bool ShowTrend;
         public List<string> Parameters = new List<string>();
     }
     public sealed partial class Auth
