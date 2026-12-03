@@ -1,6 +1,6 @@
 'use strict';
 window.HistoryUI=(()=>{
-  const queryView=element('section','view hidden'),configView=element('section','view hidden'),chooser=window.HistoryFilters;
+  const queryView=element('section','view hidden'),configView=element('section','view hidden'),chooser=window.HistoryFilters,curve=window.HistoryCurveUI;
   queryView.id='view-history';configView.id='view-history-config';
   document.querySelector('.page-content').append(queryView,configView);
   names['history']=['历史查询','按北京时间查询参数、SPP 包和监视到的指令。'];
@@ -17,24 +17,23 @@ window.HistoryUI=(()=>{
           <label>开始时间（北京时间）<input id="history-start" type="datetime-local" step="0.001" required></label>
           <label>结束时间（北京时间）<input id="history-end" type="datetime-local" step="0.001" required></label>
         </div>
-        <label class="history-all-time"><input id="history-all-time" type="checkbox">不限时间</label>
+        <label id="history-all-time-field" class="history-all-time"><input id="history-all-time" type="checkbox">不限时间</label>
         <div id="history-filters" class="history-filter-grid"></div>
         <div class="rule-toolbar">
           <button id="history-search" class="button primary" type="submit">查询</button>
           <button id="history-reset" class="button" type="button">重置筛选</button>
           <button id="history-options-refresh" class="button" type="button">刷新选项</button>
-          <button id="history-curve-open" class="button" type="button">绘制曲线</button>
           <button id="history-export" class="button" type="button">导出参数历史Excel</button>
           <span id="history-query-summary" class="muted small-text"></span>
         </div>
         <p id="history-query-error" class="form-error" role="alert"></p>
       </form>
     </div>
-    <div class="table-scroll history-table-scroll"><table class="data-table"><thead id="history-table-head"></thead><tbody id="history-table-rows"></tbody></table></div>
-    <div class="section-pad current-table-pagination"><span id="history-page-label"></span><div>
+    <div id="history-list" class="table-scroll history-table-scroll"><table class="data-table"><thead id="history-table-head"></thead><tbody id="history-table-rows"></tbody></table></div>
+    <div id="history-pagination" class="section-pad current-table-pagination"><span id="history-page-label"></span><div>
       <button id="history-prev" class="button small" disabled>上一页</button>
       <button id="history-next" class="button small" disabled>下一页</button>
-    </div></div></section>`;
+    </div></div><div id="history-curve-module"></div></section>`;
   configView.innerHTML=`<section class="panel">
     <div class="panel-heading"><h2>PostgreSQL 历史存储</h2></div>
     <div class="section-pad">
@@ -73,22 +72,22 @@ window.HistoryUI=(()=>{
     </div>`;
   document.body.append(detail);
 
-  const types=[['wide','参数历史'],['packets','SPP 包'],['commands','指令历史']];
-  const packetColumns=[['time','时间'],['packet','SPP 包'],['sourceIP','来源 IP'],['apid','APID'],['sequence','帧计数'],['status','状态']];
-  const commandColumns=[['time','时间'],['codes','指令编号'],['names','指令名称'],['sourceIP','来源 IP'],['sourcePort','来源端口'],
+  const types=[['wide','参数历史'],['packets','SPP 包'],['commands','指令历史'],['curve','曲线绘制']];
+  const packetColumns=[['time','时间'],['packet','SPP 包'],['apid','APID'],['sequence','帧计数'],['status','状态']];
+  const commandColumns=[['time','时间'],['codes','指令编号'],['names','指令名称'],['sourcePort','来源端口'],
     ['destinationIP','目的 IP'],['destinationPort','目的端口'],['evidence','记录方式']];
   const labels={VALID_NEW:'有效新帧',DUPLICATE:'重复帧',INVALID:'异常',UNVERIFIED:'校验待确认',RAW_VALID:'原包校验通过',
     RAW_INVALID:'原包校验异常',NPCAP_CAPTURE:'监视到发送',PCAP_IMPORT_CAPTURE:'抓包文件',LOCAL_SEND_RESULT:'本系统发令',OBSERVED:'监视到发送'};
 
   let type='wide',settings=null,page=1,cursor='',next='',previous=[],generation=0,optionsGeneration=0,lastOptions=-1;
-  let curveOptions={},loading=false,exporting=false,configBusy=false,statusBusy=false,timeEdited=false,controller=null,utcAt=Date.now(),clockAt=performance.now();
+  let loading=false,exporting=false,configBusy=false,statusBusy=false,timeEdited=false,controller=null,utcAt=Date.now(),clockAt=performance.now();
   function updateClock(info){
     const now=Date.parse(info.serverNowUtc||'');if(Number.isFinite(now)){utcAt=now;clockAt=performance.now();}
   }
   function now(){return utcAt+performance.now()-clockAt;}
   function inputTime(utc){return new Date(utc+8*3600000).toISOString().slice(0,23);}
   function time(value){return String(value||'—').replace('T',' ').replace(/(?:Z|[+-]\d{2}:\d{2})$/,'');}
-  function allTime(){return h('history-all-time').checked;}
+  function allTime(){return type!=='curve'&&h('history-all-time').checked;}
   function clearPage(){
     controller?.abort();controller=null;generation++;loading=false;cursor=next='';page=1;previous=[];
     h('history-table-head').replaceChildren();h('history-table-rows').replaceChildren();h('history-page-label').textContent='';
@@ -100,8 +99,13 @@ window.HistoryUI=(()=>{
   function resetFilters(){
     clearPage();timeEdited=false;h('history-all-time').checked=false;setInputs();
     h('history-start').value=inputTime(now()-3600000);h('history-end').value=inputTime(now());chooser.reset();
+    if(type==='curve'){curve.invalidate();curve.setParameters(chooser.selectedParameters());}
   }
   function controls(){
+    const isCurve=type==='curve';
+    for(const id of ['history-search','history-export','history-query-summary','history-all-time-field','history-list','history-pagination'])
+      h(id).classList.toggle('hidden',isCurve);
+    setInputs();curve.setVisible(isCurve);
     h('history-search').disabled=loading;h('history-prev').disabled=loading||previous.length===0;
     h('history-next').disabled=loading||!next;h('history-export').disabled=exporting;
     h('history-export').textContent=type==='wide'?'导出参数历史Excel':'导出筛选结果CSV';
@@ -113,10 +117,14 @@ window.HistoryUI=(()=>{
   }
   for(const [key,label] of types){
     const button=element('button','button',label);button.type='button';button.dataset.type=key;
-    button.addEventListener('click',()=>{clearPage();type=key;controls();search();});
+    button.addEventListener('click',()=>{
+      if(type===key)return;clearPage();type=key;controls();
+      if(type==='curve')curve.setParameters(chooser.selectedParameters());else search();
+    });
     h('history-types').append(button);
   }
-  chooser.mount(h('history-filters'),()=>{clearPage();controls();});
+  curve.mount(h('history-curve-module'),values,()=>h('history-query-form').reportValidity());
+  chooser.mount(h('history-filters'),()=>{clearPage();controls();if(type==='curve'){curve.invalidate();curve.setParameters(chooser.selectedParameters());}});
   resetFilters();
   function values(){
     return {type,allTime:allTime(),start:h('history-start').value,end:h('history-end').value,...chooser.values()};
@@ -127,7 +135,8 @@ window.HistoryUI=(()=>{
     try{
       const data=await api('history/options'+(refresh?'?refresh=true':''));
       if(expected!==optionsGeneration)return;
-      updateClock(data);chooser.update(data);curveOptions=data;lastOptions=data.definitionGeneration;
+      updateClock(data);chooser.update(data);lastOptions=data.definitionGeneration;
+      if(type==='curve')curve.setParameters(chooser.selectedParameters());
       if(!timeEdited&&!allTime()){h('history-start').value=inputTime(now()-3600000);h('history-end').value=inputTime(now());}
     }catch(error){if(expected===optionsGeneration)h('history-query-error').textContent=error.message;}
     finally{if(expected===optionsGeneration)h('history-options-refresh').disabled=false;}
@@ -146,7 +155,7 @@ window.HistoryUI=(()=>{
     finally{statusBusy=false;}
   }
   function render(result){
-    const cells=type==='wide'?[['time','时间'],['sourceIP','来源 IP'],...(result.columns||[]).map(column=>[column.key,column.label])]:
+    const cells=type==='wide'?[['time','时间'],['packet','SPP 包'],...(result.columns||[]).map(column=>[column.key,column.label])]:
       type==='packets'?packetColumns:commandColumns;
     const withDetail=type!=='wide',head=element('tr'),append=document.createDocumentFragment();
     for(const [key,title] of cells)head.append(element('th',key==='time'?'history-time-cell':'',title));
@@ -176,7 +185,7 @@ window.HistoryUI=(()=>{
     h('history-page-label').textContent='第 '+page+' 页 · 本页 '+result.rows.length+' 条';
   }
   async function search(refreshEnd=false){
-    if(!app.user||!h('history-query-form').reportValidity())return;
+    if(type==='curve'||!app.user||!h('history-query-form').reportValidity())return;
     if(refreshEnd&&!timeEdited&&!allTime())h('history-end').value=inputTime(now());
     controller?.abort();const request=controller=new AbortController(),token=++generation;
     loading=true;controls();h('history-query-error').textContent='';
@@ -251,17 +260,13 @@ window.HistoryUI=(()=>{
     }catch(error){h('history-config-error').textContent=error.message;}
   });
   h('history-config-reload').addEventListener('click',loadConfig);
-  h('history-query-form').addEventListener('submit',event=>{event.preventDefault();clearPage();search(true);});
+  h('history-query-form').addEventListener('submit',event=>{event.preventDefault();if(type==='curve')curve.submit();else{clearPage();search(true);}});
   h('history-options-refresh').addEventListener('click',()=>loadOptions(true));
   h('history-reset').addEventListener('click',()=>{resetFilters();controls();search();});
   h('history-all-time').addEventListener('change',()=>{setInputs();clearPage();controls();});
-  for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();});
+  for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();if(type==='curve')curve.invalidate();});
   h('history-prev').addEventListener('click',()=>{cursor=previous.pop()||'';page--;search();});
   h('history-next').addEventListener('click',()=>{previous.push(cursor);cursor=next;page++;search();});
-  h('history-curve-open').addEventListener('click',()=>window.HistoryCurveUI.open({
-    parameters:curveOptions.parameters||[],sources:curveOptions.sources||[],
-    start:h('history-start').value,end:h('history-end').value,selected:chooser.values().parameter
-  }));
   h('history-export').addEventListener('click',exportRows);
   h('history-detail-close').addEventListener('click',()=>detail.close());
   async function load(){
@@ -270,7 +275,7 @@ window.HistoryUI=(()=>{
   }
   function reset(){
     optionsGeneration++;settings=null;h('history-db-password').value='';
-    chooser.update({});curveOptions={};window.HistoryCurveUI.close();detail.close();resetFilters();controls();
+    chooser.update({});curve.reset();detail.close();resetFilters();controls();
   }
   setInterval(()=>{if(app.user&&['history','history-config'].includes(app.view))status();},2500);
   controls();return{load,reset};

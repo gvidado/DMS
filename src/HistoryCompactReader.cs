@@ -53,7 +53,7 @@ namespace TelemetryMonitor
         {
             private readonly CompactHistoryStore store;
             private readonly HistoryPostgresClient database;
-            private bool healthy = true, ready, transaction;
+            private bool healthy = true, ready, packetMetadata, transaction;
             internal readonly string Revision;
             internal long ReturnedAt;
 
@@ -70,6 +70,12 @@ namespace TelemetryMonitor
             {
                 if (!ready) ready = Query(TableAvailabilitySql)[0]["ready"] == "t";
                 return ready;
+            }
+
+            internal bool HasPacketMetadata()
+            {
+                if(!packetMetadata)packetMetadata=Query(PacketMetadataSql)[0]["ready"]=="t";
+                return packetMetadata;
             }
 
             internal void BeginSnapshot()

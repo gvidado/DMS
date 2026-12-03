@@ -1,85 +1,160 @@
 'use strict';
-// The query receives values only from these catalog choices; search text is never a filter value.
 window.HistoryFilters=(()=>{
   const specs=[
-    ['namespace','history-namespace','数据流','namespaces'],['parameter','history-parameter','参数名称 / 代号','parameters'],
-    ['packet','history-packet','SPP包','packets'],['command','history-command','指令名称 / 代号','commands'],
-    ['source','history-source','来源IP','sources'],
-    ['destination','history-destination','目的IP','destinations'],['status','history-status-filter','SPP状态','statuses']
+    ['parameter','history-parameter','参数筛选','parameters'],
+    ['packet','history-packet','SPP 包','packets'],
+    ['command','history-command','指令名称 / 代号','commands'],
+    ['destination','history-destination','目的 IP','destinations'],
+    ['status','history-status-filter','SPP 状态','statuses']
   ].map(([key,id,title,category])=>({key,id,title,category}));
-  const selected=new Map(specs.map(s=>[s.key,new Set()]));
-  let catalog={},type='samples',onChange=()=>{},active=null,draft=new Set(),page=1,searchTimer;
+  const dimensions=[
+    {key:'namespace',id:'history-filter-stream',title:'数据流',category:'namespaces'},
+    {key:'parameterPacket',id:'history-filter-packet-limit',title:'SPP 包',category:'parameterPackets'}
+  ];
+  const selected=new Map([...specs,...dimensions].map(item=>[item.key,new Set()]));
+  let catalog={},type='wide',onChange=()=>{},active=null,draft=new Map(),page=1,searchTimer;
   const pageSize=160,$f=id=>document.getElementById(id);
   const dialog=element('dialog','parameter-dialog history-filter-dialog');dialog.id='history-filter-dialog';
-  dialog.innerHTML=`<div class="dialog-heading"><div><h2 id="history-filter-title">选择查询条件</h2><p>勾选已有记录，可同时选择多项；搜索仅筛选候选项。</p></div><button id="history-filter-close" type="button" class="icon-button" aria-label="关闭查询条件选择">×</button></div><div class="selector-toolbar"><div class="search-field"><span>⌕</span><input id="history-filter-search" type="search" aria-label="搜索已有选项" placeholder="搜索名称、代号或地址" autocomplete="off"></div><select id="history-filter-stream" aria-label="候选数据流"><option value="">全部数据流</option><option>TME</option><option>TMB</option><option>TM</option></select><div class="selector-actions"><button id="history-filter-select-visible" type="button" class="text-button">勾选筛选结果</button><button id="history-filter-clear" type="button" class="text-button">清空</button></div></div><div id="history-filter-options" class="catalog-options"></div><div class="history-choice-pagination"><span id="history-filter-page-note"></span><button id="history-filter-prev" type="button" class="button small">上一页</button><button id="history-filter-next" type="button" class="button small">下一页</button></div><div class="dialog-footer"><span id="history-filter-total"></span><div><button id="history-filter-cancel" type="button" class="button">取消</button><button id="history-filter-save" type="button" class="button primary">确定选择</button></div></div>`;
+  dialog.innerHTML=`<div class="dialog-heading"><h2 id="history-filter-title">选择查询条件</h2><button id="history-filter-close" type="button" class="icon-button" aria-label="关闭查询条件选择">×</button></div>
+    <div class="selector-toolbar"><div class="search-field"><span>⌕</span><input id="history-filter-search" type="search" aria-label="搜索候选项" placeholder="搜索名称或代号" autocomplete="off"></div>
+    <div class="selector-actions"><button id="history-filter-select-visible" type="button" class="text-button">勾选筛选结果</button><button id="history-filter-clear" type="button" class="text-button">清空</button></div></div>
+    <div id="history-filter-dimensions" class="history-filter-dimensions"></div>
+    <div id="history-filter-options" class="catalog-options"></div>
+    <div class="history-choice-pagination"><span id="history-filter-page-note"></span><button id="history-filter-prev" type="button" class="button small">上一页</button><button id="history-filter-next" type="button" class="button small">下一页</button></div>
+    <div class="dialog-footer"><span id="history-filter-total"></span><div><button id="history-filter-cancel" type="button" class="button">取消</button><button id="history-filter-save" type="button" class="button primary">确定选择</button></div></div>`;
   document.body.append(dialog);
-  const labels={RECEIVE:'接收并解码',RECEIVE_CAPTURE:'网卡接收记录',SEND_CAPTURE:'网卡发送记录',SEND_ATTEMPT:'本系统发令结果',VALID_NEW:'有效新帧',DUPLICATE:'重复帧',INVALID:'无效报文',OUT_OF_ORDER:'晚到帧',UNRECOGNIZED:'未识别SPP',CAPTURED:'已捕获',RAW_VALID:'原包校验通过',RAW_INVALID:'原包校验异常',OBSERVED:'监视到发送',SENT:'发送调用成功',SEND_FAILED:'发送调用失败',START:'开始',END:'结束'};
-  function normalized(key,value){const text=String(value);if(!['experiment','session'].includes(key))return text;const raw=text.replaceAll('-','');return /^[0-9a-f]{32}$/i.test(raw)?raw.toLowerCase().replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5'):text;}
-  function choices(spec){return catalog[spec.category]||[];}
+  const labels={VALID_NEW:'有效新帧',DUPLICATE:'重复帧',INVALID:'无效报文',OUT_OF_ORDER:'晚到帧',UNRECOGNIZED:'未识别 SPP',
+    CAPTURED:'已捕获',RAW_VALID:'原包校验通过',RAW_INVALID:'原包校验异常',OBSERVED:'监视到发送'};
   function label(item){return labels[item.value]||item.label||String(item.value);}
   function applies(key){
-    if(key==='source')return true;
-    if(type==='wide')return key==='namespace'||key==='parameter';
+    if(type==='wide'||type==='curve')return key==='parameter';
     if(type==='packets')return ['packet','status','destination'].includes(key);
     return key==='command'||key==='destination';
   }
-  function render(spec){
-    const box=$f(spec.id);if(!box)return;const values=selected.get(spec.key),items=new Map(choices(spec).map(v=>[String(v.value),v]));
-    const enabled=applies(spec.key);box.classList.toggle('hidden',!enabled);
-    box.querySelector('button[data-history-select]').disabled=!enabled;
-    box.querySelector('.history-filter-count').textContent=values.size?'已选 '+values.size+' 项':'全部';
-    const fragment=document.createDocumentFragment();
-    for(const value of values){
-      const item=items.get(value)||{value,label:value};const chip=element('span','history-filter-chip');chip.title=label(item);chip.append(element('span','',label(item)));
-      const remove=element('button','', '×');remove.type='button';remove.disabled=!enabled;remove.setAttribute('aria-label','移除'+label(item));remove.addEventListener('click',()=>{values.delete(value);render(spec);onChange();});chip.append(remove);fragment.append(chip);
+  function parameterChoices(streams,packets){
+    const unique=new Map();
+    for(const item of catalog.parameterLocations||catalog.parameters||[]){
+      if(streams.size&&!streams.has(item.namespace))continue;
+      if(packets.size&&!packets.has(item.packetId))continue;
+      let option=unique.get(item.value);
+      if(!option)unique.set(item.value,option={...item,packetNames:new Set()});
+      if(item.packetName)option.packetNames.add(item.packetName);
     }
-    if(!values.size)fragment.append(element('span','muted small-text',enabled?'未限定，查询全部':'此类记录不适用'));
+    return [...unique.values()].map(item=>({...item,packetName:[...item.packetNames].join('、')}));
+  }
+  function selectedParameters(){
+    const parameters=selected.get('parameter');
+    return parameterChoices(selected.get('namespace'),selected.get('parameterPacket'))
+      .filter(item=>!parameters.size||parameters.has(item.value));
+  }
+  function choices(spec){return catalog[spec.category]||[];}
+  function render(spec){
+    const box=$f(spec.id);if(!box)return;
+    const enabled=applies(spec.key),groups=spec.key==='parameter'?[...dimensions,spec]:[spec];
+    box.classList.toggle('hidden',!enabled);
+    box.querySelector('button[data-history-select]').disabled=!enabled;
+    const count=groups.reduce((total,item)=>total+selected.get(item.key).size,0);
+    box.querySelector('.history-filter-count').textContent=count?'已选 '+count+' 项':'全部';
+    const fragment=document.createDocumentFragment();
+    for(const group of groups){
+      const values=selected.get(group.key);
+      if(!values.size)continue;
+      const items=new Map(choices(group).map(item=>[item.value,item]));
+      for(const value of values){
+        const title=(group===spec?'':group.title+' · ')+label(items.get(value)||{value});
+        const chip=element('span','history-filter-chip');chip.title=title;chip.append(element('span','',title));
+        const remove=element('button','','×');remove.type='button';remove.disabled=!enabled;remove.setAttribute('aria-label','移除'+title);
+        remove.addEventListener('click',()=>{values.delete(value);render(spec);onChange();});chip.append(remove);fragment.append(chip);
+      }
+    }
+    if(!count)fragment.append(element('span','muted small-text',spec.key==='parameter'?'按数据流、SPP 包或参数筛选':'未限定，查询全部'));
     box.querySelector('.history-filter-selected').replaceChildren(fragment);
   }
   function mount(host,changed){
-    onChange=changed||(()=>{});const fragment=document.createDocumentFragment();
-    for(const spec of specs){const box=element('div','history-filter-card');box.id=spec.id;
-      const heading=element('div','history-filter-card-heading');const title=element('span','',spec.title);const count=element('span','history-filter-count');heading.append(title,count);
-      const button=element('button','button small','选择');button.type='button';button.dataset.historySelect=spec.key;button.setAttribute('aria-label','选择'+spec.title);button.addEventListener('click',()=>open(spec));
-      const row=element('div','history-filter-card-toolbar');row.append(heading,button);const values=element('div','history-filter-selected');values.id=spec.id+'-selected';box.append(row,values);fragment.append(box);
+    onChange=changed;const fragment=document.createDocumentFragment();
+    for(const spec of specs){
+      const box=element('div','history-filter-card');box.id=spec.id;
+      const heading=element('div','history-filter-card-heading');heading.append(element('span','',spec.title),element('span','history-filter-count'));
+      const button=element('button','button small','选择');button.type='button';button.dataset.historySelect=spec.key;
+      button.setAttribute('aria-label','选择'+spec.title);button.addEventListener('click',()=>open(spec));
+      const row=element('div','history-filter-card-toolbar');row.append(heading,button);box.append(row,element('div','history-filter-selected'));fragment.append(box);
     }
-    host.replaceChildren(fragment);for(const spec of specs)render(spec);
+    host.replaceChildren(fragment);specs.forEach(render);
   }
-  function update(value){catalog=value||{};for(const spec of specs){const entries=new Map();for(const item of catalog[spec.category]||[]){if(!item||item.value===null||item.value===undefined)continue;const id=normalized(spec.key,item.value);entries.set(id,{...item,value:id});}catalog[spec.category]=[...entries.values()];selected.set(spec.key,new Set([...selected.get(spec.key)].map(v=>normalized(spec.key,v))));render(spec);}}
-  function set(key,values){if(!selected.has(key))return;selected.set(key,new Set((values||[]).map(v=>normalized(key,v))));render(specs.find(s=>s.key===key));}
-  function values(){return Object.fromEntries(specs.map(s=>[s.key,applies(s.key)?[...selected.get(s.key)]:[]]));}
-  function setType(value){type=value;for(const spec of specs)render(spec);}
-  function reset(){for(const spec of specs){selected.get(spec.key).clear();render(spec);}if(dialog.open)dialog.close();}
+  function update(value){catalog=value||{};specs.forEach(render);}
+  function values(){
+    const parameterMode=applies('parameter');
+    return {namespace:parameterMode?[...selected.get('namespace')]:[],parameter:parameterMode?[...selected.get('parameter')]:[],
+      packet:parameterMode?[...selected.get('parameterPacket')]:applies('packet')?[...selected.get('packet')]:[],
+      command:applies('command')?[...selected.get('command')]:[],destination:applies('destination')?[...selected.get('destination')]:[],
+      status:applies('status')?[...selected.get('status')]:[]};
+  }
+  function setType(value){if(type===value)return;type=value;specs.forEach(render);}
+  function reset(){for(const set of selected.values())set.clear();specs.forEach(render);if(dialog.open)dialog.close();}
   function searchChoices(){
-    if(!active)return[];const term=$f('history-filter-search').value.trim().toLocaleLowerCase(),stream=$f('history-filter-stream').value;
-    return choices(active).filter(v=>{
-      if(active.key==='parameter'&&stream&&(v.namespace||v.stream||String(v.value).split('.')[0])!==stream)return false;
-      return !term||[label(v),v.value,v.name,v.code,v.reference].filter(Boolean).join(' ').toLocaleLowerCase().includes(term);
-    });
+    if(!active)return[];
+    const term=$f('history-filter-search').value.trim().toLocaleLowerCase();
+    const items=active.key==='parameter'?parameterChoices(draft.get('namespace'),draft.get('parameterPacket')):choices(active);
+    if(!term)return items;
+    return items.filter(item=>[label(item),item.value,item.name,item.code,item.packetName].filter(Boolean).join(' ').toLocaleLowerCase().includes(term));
   }
-  function total(matches){$f('history-filter-total').textContent='已选 '+draft.size+' 项 · 当前筛选 '+matches+' 项';}
+  function renderDimensions(){
+    const host=$f('history-filter-dimensions');host.hidden=active.key!=='parameter';
+    if(host.hidden){host.replaceChildren();return;}
+    host.replaceChildren(...dimensions.map(spec=>{
+      const box=element('details','history-dimension');box.id=spec.id;
+      const summary=element('summary','history-dimension-summary');box.append(summary);
+      const list=element('div','history-dimension-list');box.append(list);
+      const set=draft.get(spec.key);
+      const refresh=()=>{summary.textContent=spec.title+' · '+(set.size?'已选 '+set.size+' 项':'全部');};
+      refresh();
+      for(const item of choices(spec)){
+        const row=element('label','check-label');const checkbox=element('input');checkbox.type='checkbox';checkbox.value=item.value;checkbox.checked=set.has(item.value);
+        checkbox.addEventListener('change',()=>{
+          if(checkbox.checked)set.add(item.value);else set.delete(item.value);
+          refresh();page=1;renderChoices();
+        });
+        row.append(checkbox,document.createTextNode(label(item)));list.append(row);
+      }
+      if(!list.children.length)list.append(element('span','muted small-text','暂无选项'));
+      return box;
+    }));
+  }
+  function total(matches){$f('history-filter-total').textContent='已选 '+draft.get(active.key).size+' 项 · 当前筛选 '+matches+' 项';}
   function renderChoices(){
-    if(!active)return;const all=searchChoices(),pages=Math.max(1,Math.ceil(all.length/pageSize));page=Math.max(1,Math.min(page,pages));const fragment=document.createDocumentFragment();
+    if(!active)return;
+    const all=searchChoices(),pages=Math.max(1,Math.ceil(all.length/pageSize)),set=draft.get(active.key);
+    page=Math.max(1,Math.min(page,pages));const fragment=document.createDocumentFragment();
     for(const item of all.slice((page-1)*pageSize,page*pageSize)){
-      const row=element('label','catalog-option');const check=element('input');check.type='checkbox';check.value=item.value;check.checked=draft.has(item.value);
-      check.addEventListener('change',()=>{if(check.checked)draft.add(item.value);else draft.delete(item.value);total(all.length);});
-      const text=element('div','option-label'),name=element('div','option-name',item.name||label(item));const code=item.code||item.reference||item.value;
+      const row=element('label','catalog-option');const check=element('input');check.type='checkbox';check.value=item.value;check.checked=set.has(item.value);
+      check.addEventListener('change',()=>{if(check.checked)set.add(item.value);else set.delete(item.value);total(all.length);});
+      const text=element('div','option-label'),name=element('div','option-name',item.name||label(item)),code=item.code||item.reference||item.value;
       if(code&&code!==name.textContent)name.append(element('span','option-code',code));
-      const meta=[item.namespace,item.packetName,item.group].filter(Boolean);text.append(name);if(meta.length)text.append(element('div','option-meta',meta.join(' · ')));row.append(check,text);fragment.append(row);
+      const meta=[item.namespace,item.packetName].filter(Boolean);text.append(name);
+      if(meta.length)text.append(element('div','option-meta',meta.join(' · ')));
+      row.append(check,text);fragment.append(row);
     }
-    if(!all.length)fragment.append(element('p','catalog-empty muted',choices(active).length?'没有匹配的候选项，请调整搜索或筛选。':'本类尚无已入库选项，可先采集数据后刷新选项。'));
-    $f('history-filter-options').replaceChildren(fragment);total(all.length);$f('history-filter-page-note').textContent='第 '+page+' / '+pages+' 页';$f('history-filter-prev').disabled=page===1;$f('history-filter-next').disabled=page===pages;
+    if(!all.length)fragment.append(element('p','catalog-empty muted','没有匹配的候选项。'));
+    $f('history-filter-options').replaceChildren(fragment);total(all.length);
+    $f('history-filter-page-note').textContent='第 '+page+' / '+pages+' 页';$f('history-filter-prev').disabled=page===1;$f('history-filter-next').disabled=page===pages;
   }
   function open(spec){
-    active=spec;draft=new Set(selected.get(spec.key));page=1;$f('history-filter-title').textContent='选择'+spec.title;$f('history-filter-search').value='';$f('history-filter-stream').value='';
-    $f('history-filter-stream').hidden=spec.key!=='parameter';
-    renderChoices();dialog.showModal();$f('history-filter-search').focus();
+    active=spec;page=1;
+    draft=new Map((spec.key==='parameter'?[spec,...dimensions]:[spec]).map(item=>[item.key,new Set(selected.get(item.key))]));
+    $f('history-filter-title').textContent=spec.title;$f('history-filter-search').value='';
+    renderDimensions();renderChoices();dialog.showModal();$f('history-filter-search').focus();
   }
   for(const id of ['history-filter-close','history-filter-cancel'])$f(id).addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('close',()=>{clearTimeout(searchTimer);active=null;});
   $f('history-filter-search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;renderChoices();},120);});
-  $f('history-filter-stream').addEventListener('change',()=>{page=1;renderChoices();});
-  $f('history-filter-prev').addEventListener('click',()=>{page--;renderChoices();});$f('history-filter-next').addEventListener('click',()=>{page++;renderChoices();});
-  $f('history-filter-select-visible').addEventListener('click',()=>{for(const item of searchChoices())draft.add(item.value);renderChoices();});$f('history-filter-clear').addEventListener('click',()=>{draft.clear();renderChoices();});
-  $f('history-filter-save').addEventListener('click',()=>{if(!active)return;set(active.key,[...draft]);dialog.close();onChange();});
-  return{mount,update,set,values,setType,reset,close:()=>dialog.close()};
+  $f('history-filter-prev').addEventListener('click',()=>{page--;renderChoices();});
+  $f('history-filter-next').addEventListener('click',()=>{page++;renderChoices();});
+  $f('history-filter-select-visible').addEventListener('click',()=>{for(const item of searchChoices())draft.get(active.key).add(item.value);renderChoices();});
+  $f('history-filter-clear').addEventListener('click',()=>{for(const set of draft.values())set.clear();renderDimensions();renderChoices();});
+  $f('history-filter-save').addEventListener('click',()=>{
+    if(!active)return;
+    for(const [key,selection] of draft)selected.set(key,selection);
+    render(active);dialog.close();onChange();
+  });
+  return{mount,update,values,selectedParameters,setType,reset};
 })();

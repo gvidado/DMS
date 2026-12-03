@@ -41,7 +41,7 @@ namespace TelemetryMonitor
 
     internal sealed class CompactHistoryChoice
     {
-        public string value, label, name, code, @namespace, unit;
+        public string value, label, name, code, @namespace, unit, packetId, packetName;
     }
 
     internal sealed partial class CompactHistoryStore
@@ -96,9 +96,9 @@ namespace TelemetryMonitor
         {
             switch(type)
             {
-                case "wide":return "id,ticks,source,layout";
-                case "packets":return "id,ticks,source,source_port,destination,destination_port,packet_key,packet_name,outer_source,apid,sequence,status";
-                default:return "id,ticks,source,source_port,destination,destination_port,codes,names,length";
+                case "wide":return "id,ticks,layout";
+                case "packets":return "id,ticks,source_port,destination,destination_port,packet_key,packet_name,outer_source,apid,sequence,status";
+                default:return "id,ticks,source_port,destination,destination_port,codes,names,length";
             }
         }
         private static long TimeBound(string value) { return DateTime.Parse(value,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal).Ticks; }
@@ -114,10 +114,24 @@ namespace TelemetryMonitor
         private static bool ParameterMatches(HistoryQuery query,string[] definition)
         {return Includes(query.Selection("namespace"),Stream(definition[0]))&&Includes(query.Selection("parameter"),definition[0],definition[1],true);}
 
-        private static Dictionary<long, string[][]> ReadLayouts(HistoryReader database)
+        private const string UnknownPacket = "__unknown_packet__";
+        private sealed class StoredLayout
         {
-            return database.Query("SELECT id,pg_catalog.encode(fields,'base64') AS fields FROM " + Schema + "layouts")
-                .ToDictionary(row => Number(row, "id"), row => Decode<string[][]>(Convert.FromBase64String(row["fields"])));
+            internal string PacketId, PacketName;
+            internal string[][] Fields;
+        }
+
+        private static Dictionary<long, StoredLayout> ReadLayouts(HistoryReader database)
+        {
+            // Pre-upgrade rows and databases deliberately lack packet ownership.
+            string columns=database.HasPacketMetadata()?",packet_key,packet_name":",NULL AS packet_key,NULL AS packet_name";
+            return database.Query("SELECT id,pg_catalog.encode(fields,'base64') AS fields"+columns+" FROM "+Schema+"layouts")
+                .ToDictionary(row=>Number(row,"id"),row=>new StoredLayout
+                {
+                    PacketId=String.IsNullOrEmpty(row["packet_key"])?UnknownPacket:row["packet_key"],
+                    PacketName=String.IsNullOrEmpty(row["packet_name"])?"未记录":row["packet_name"],
+                    Fields=Decode<string[][]>(Convert.FromBase64String(row["fields"]))
+                });
         }
 
         private static long Number(Dictionary<string, string> row, string field)
@@ -133,7 +147,7 @@ namespace TelemetryMonitor
             {
                 {"id", type + "/" + SqlNumber(ticks) + "/" + record["id"]},
                 {"time", BeijingTime.Iso(new DateTime(ticks, DateTimeKind.Utc))},
-                {"eventTicks", SqlNumber(ticks)}, {"sourceIP", record["source"]},
+                {"eventTicks", SqlNumber(ticks)},
                 {"eventTimeSource", "服务器记录时间"}
             };
         }
@@ -165,18 +179,22 @@ namespace TelemetryMonitor
             return row;
         }
 
-        private static Dictionary<string, object> ParameterRow(Dictionary<string, string> record, string[][] definitions, int[] indices, HistorySelection quality)
+        private static Dictionary<string, object> ParameterRow(Dictionary<string, string> record, StoredLayout layout, int[] indices, HistorySelection quality)
         {
             var stored = Decode<string[][]>(Convert.FromBase64String(record["data"]));
             var values = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (int i in indices)
             {
                 if (i >= stored.Length || !Includes(quality, stored[i][2])) continue;
-                values[definitions[i][0]] = new Dictionary<string, object>
+                values[layout.Fields[i][0]] = new Dictionary<string, object>
                     { {"value", stored[i][0]}, {"valueKind", stored[i][1]}, {"quality", stored[i][2]} };
             }
             if (values.Count == 0) return null;
-            var row = Row("wide", record); row["values"] = values; return row;
+            var row = Row("wide", record);
+            row["values"] = values;
+            row["packetId"] = layout.PacketId;
+            row["packet"] = layout.PacketName;
+            return row;
         }
 
         private static string MatchList(List<string> args, HistorySelection selection, string field)
@@ -198,17 +216,20 @@ namespace TelemetryMonitor
                 bool parameters = type == "wide";
                 var layouts = parameters ? ReadLayouts(database) : null;
                 var mapping = new Dictionary<long, int[]>();
+                var packet = query.Selection("packet");
                 if (parameters)
                 {
                     foreach (var entry in layouts)
                     {
-                        var indices = Enumerable.Range(0, entry.Value.Length).Where(i => ParameterMatches(query, entry.Value[i])).ToArray();
+                        var layout=entry.Value;
+                        if(!Includes(packet,layout.PacketId,layout.PacketName,true))continue;
+                        var indices = Enumerable.Range(0, layout.Fields.Length).Where(i => ParameterMatches(query, layout.Fields[i])).ToArray();
                         if (indices.Length == 0) continue;
                         mapping.Add(entry.Key, indices);
                         if (!includeColumns) continue;
                         foreach (int i in indices)
                         {
-                            var field = entry.Value[i];
+                            var field = layout.Fields[i];
                             columns[field[0]] = new HistoryWideColumn { key = field[0], code = field[0], name = field[1], unit = field[2], label = field[0] + " " + field[1] };
                         }
                     }
@@ -222,10 +243,8 @@ namespace TelemetryMonitor
                     SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(lower > cursor.Ticks ? 0 : cursor.Id) };
                 string sql = "SELECT " + Fields(type) + (parameters ? ",pg_catalog.encode(data,'base64') AS data" : "") + " FROM " + Schema + Table(type) +
                     " WHERE ticks BETWEEN $1 AND $2 AND (ticks,id) > ($3,$4)";
-                sql += MatchList(args, query.Selection("source"), "source");
                 if (!parameters) sql += MatchList(args, query.Selection("destination"), "destination");
                 if (type == "packets") sql += MatchList(args, query.Selection("status"), "status");
-                var packet = query.Selection("packet");
                 if (type == "packets" && packet.IsList) sql += MatchList(args, packet, "packet_key");
                 if (parameters && mapping.Count < layouts.Count)
                 {
@@ -303,22 +322,28 @@ namespace TelemetryMonitor
             using (var database = OpenReader(root, settings))
             {
                 if (!database.HasTables()) return;
-                foreach (var row in database.Query("SELECT kind,value,label FROM " + Schema + "choices"))
+                foreach (var row in database.Query("SELECT kind,value,label FROM " + Schema + "choices WHERE kind<>'sources'"))
                     AddChoice(options, row["kind"], new CompactHistoryChoice { value = row["value"], label = row["label"], name = row["label"] });
-                foreach (var group in ReadLayouts(database).Values)
-                    foreach (var field in group)
+                foreach (var layout in ReadLayouts(database).Values)
+                {
+                    AddChoice(options,"parameterPackets",new CompactHistoryChoice{value=layout.PacketId,label=layout.PacketName,name=layout.PacketName});
+                    foreach (var field in layout.Fields)
                     {
-                        string stream = Stream(field[0]);
-                        AddChoice(options, "parameters", new CompactHistoryChoice { value = field[0], code = field[0], name = field[1], label = field[0] + " " + field[1], @namespace = stream, unit = field[2] });
-                        if (stream.Length > 0) AddChoice(options, "namespaces", new CompactHistoryChoice { value = stream, label = stream });
+                        string stream=Stream(field[0]);
+                        var choice=new CompactHistoryChoice { value=field[0],code=field[0],name=field[1],label=field[0]+" "+field[1],
+                            @namespace=stream,unit=field[2],packetId=layout.PacketId,packetName=layout.PacketName };
+                        AddChoice(options,"parameters",choice);
+                        AddChoice(options,"parameterLocations",choice,layout.PacketId+"\n"+field[0]);
+                        if(stream.Length>0)AddChoice(options,"namespaces",new CompactHistoryChoice{value=stream,label=stream});
                     }
+                }
             }
         }
-        private static void AddChoice(Dictionary<string,Dictionary<string,CompactHistoryChoice>> options,string category,CompactHistoryChoice choice)
+        private static void AddChoice(Dictionary<string,Dictionary<string,CompactHistoryChoice>> options,string category,CompactHistoryChoice choice,string key=null)
         {
             Dictionary<string,CompactHistoryChoice> values;
             if(!options.TryGetValue(category,out values))options.Add(category,values=new Dictionary<string,CompactHistoryChoice>(StringComparer.Ordinal));
-            values[choice.value]=choice;
+            values[key??choice.value]=choice;
         }
 
     }

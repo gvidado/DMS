@@ -12,12 +12,11 @@ namespace TelemetryMonitor
     {
         private const string Schema = "td_history_compact.";
         private const string TableAvailabilitySql = "SELECT pg_catalog.to_regclass('td_history_compact.writer_checkpoint') IS NOT NULL AS ready";
-        private ConditionalWeakTable<Parameter[], Layout> layouts = new ConditionalWeakTable<Parameter[], Layout>();
+        private const string PacketMetadataSql = "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=pg_catalog.to_regclass('td_history_compact.layouts') AND attname='packet_key' AND NOT attisdropped) AS ready";
+        private ConditionalWeakTable<Parameter[], Dictionary<string,long>> layouts = new ConditionalWeakTable<Parameter[], Dictionary<string,long>>();
         private readonly HashSet<string> knownChoices = new HashSet<string>(StringComparer.Ordinal);
         private HistoryPostgresClient writer;
         private string writerRevision;
-
-        private sealed class Layout { internal string Revision; internal long Id; }
 
         private void OpenWriter(string root, HistoryStorageConfiguration settings)
         {
@@ -26,33 +25,32 @@ namespace TelemetryMonitor
             writer = new HistoryPostgresClient(root, settings);
             try
             {
-                if (!HasTables(writer))
+                if (writer.Query(PacketMetadataSql)[0]["ready"] != "t")
                     writer.Query(File.ReadAllText(Path.Combine(root, "database", "history-schema-compact.sql")));
                 writerRevision = settings.Revision;
             }
             catch { CloseWriter(); throw; }
         }
 
-        internal static bool HasTables(HistoryPostgresClient database)
+        private long SaveLayout(HistoryRecord record, string packetKey, string packetName, Dictionary<Parameter[], Dictionary<string,long>> added)
         {
-            return database.Query(TableAvailabilitySql)[0]["ready"] == "t";
-        }
-
-        private long SaveLayout(Parameter[] fields, Dictionary<Parameter[], long> added)
-        {
-            Layout cached;
-            if (layouts.TryGetValue(fields, out cached) && cached.Revision == writerRevision) return cached.Id;
+            var fields=record.CompactFields;
+            var packetIdentity=packetKey+"\n"+packetName;
             long id;
-            if (added.TryGetValue(fields, out id)) return id;
+            Dictionary<string,long> cached;
+            if(layouts.TryGetValue(fields,out cached)&&cached.TryGetValue(packetIdentity,out id))return id;
+            Dictionary<string,long> pending;
+            if(!added.TryGetValue(fields,out pending))added[fields]=pending=new Dictionary<string,long>(StringComparer.Ordinal);
+            if(pending.TryGetValue(packetIdentity,out id))return id;
             var definition = fields.Select(field => new[] { field.Reference, field.Name ?? "", field.Unit ?? "" }).ToArray();
-            byte[] data = Encoding.UTF8.GetBytes(HistoryJson.Encode(definition));
-            string hash = HistoryText.Hash(data);
-            var result = writer.Execute("INSERT INTO " + Schema + "layouts(hash,fields) VALUES($1,$2::bytea) ON CONFLICT(hash) DO NOTHING RETURNING id",
-                new object[] { hash, Pack(data) });
+            string fieldsJson=HistoryJson.Encode(definition);
+            string hash = HistoryText.Hash(HistoryJson.Encode(new[]{packetKey,packetName})+"\n"+fieldsJson);
+            var result = writer.Execute("INSERT INTO " + Schema + "layouts(hash,fields,packet_key,packet_name) VALUES($1,$2::bytea,$3,$4) ON CONFLICT(hash) DO NOTHING RETURNING id",
+                new object[] { hash, Pack(Encoding.UTF8.GetBytes(fieldsJson)), packetKey, packetName });
             if (result.Count == 0)
                 result = writer.Query("SELECT id FROM " + Schema + "layouts WHERE hash=$1", hash);
             id = Int64.Parse(result[0]["id"], CultureInfo.InvariantCulture);
-            added.Add(fields, id);
+            pending.Add(packetIdentity,id);
             return id;
         }
 
@@ -94,7 +92,7 @@ namespace TelemetryMonitor
         internal bool Append(string root, HistoryStorageConfiguration settings, List<HistoryRecord> records)
         {
             OpenWriter(root, settings);
-            var newLayouts = new Dictionary<Parameter[], long>();
+            var newLayouts = new Dictionary<Parameter[], Dictionary<string,long>>();
             var addedChoices = new HashSet<string>(StringComparer.Ordinal);
             try
             {
@@ -114,18 +112,17 @@ namespace TelemetryMonitor
                 foreach (var record in records)
                 {
                     string ticks = SqlNumber(EventTicks(record));
-                    AddWriterChoice(choices, addedChoices, "sources", record.SourceIP, record.SourceIP);
+                    string key = record.PacketId.Length == 0 ? "APID " + record.Apid : record.PacketId;
+                    string name = record.PacketName.Length == 0 ? key : record.PacketName;
                     if (record.CompactReadings != null && record.CompactReadings.Length > 0)
                     {
-                        long layout = SaveLayout(record.CompactFields, newLayouts);
+                        long layout = SaveLayout(record,key,name,newLayouts);
                         var data = Encode(record.CompactReadings.Select(value => new[] { value.EngineeringText, value.EngineeringKind, value.Status }).ToArray());
-                        samples.Add(new object[] { ticks, record.SourceIP, SqlNumber(layout), data });
+                        samples.Add(new object[] { ticks, SqlNumber(layout), data });
                     }
                     if (CompletePacket(record))
                     {
-                        string key = record.PacketId.Length == 0 ? "APID " + record.Apid : record.PacketId;
-                        string name = record.PacketName.Length == 0 ? key : record.PacketName;
-                        packets.Add(new object[] { ticks, record.SourceIP, SqlNumber(record.SourcePort), record.DestinationIP, SqlNumber(record.DestinationPort),
+                        packets.Add(new object[] { ticks, SqlNumber(record.SourcePort), record.DestinationIP, SqlNumber(record.DestinationPort),
                             key, name, SqlNumber(record.OuterSourceId), SqlNumber(Protocol.U16(record.PayloadBytes, 0) & 2047),
                             SqlNumber(Protocol.U16(record.PayloadBytes, 2) & 16383), record.Status, Pack(record.PayloadBytes) });
                         AddWriterChoice(choices, addedChoices, "packets", key, name);
@@ -136,25 +133,25 @@ namespace TelemetryMonitor
                     {
                         var codes = record.CompactCommandCodes ?? new string[0];
                         var names = record.CompactCommandNames ?? new string[0];
-                        commands.Add(new[] { ticks, record.SourceIP, SqlNumber(record.SourcePort), record.DestinationIP, SqlNumber(record.DestinationPort),
+                        commands.Add(new[] { ticks, SqlNumber(record.SourcePort), record.DestinationIP, SqlNumber(record.DestinationPort),
                             HistoryJson.Encode(codes), HistoryJson.Encode(names), SqlNumber(record.StoredPayloadLength) });
                         string label = String.Join(" / ", names);
                         foreach (string code in codes) AddWriterChoice(choices, addedChoices, "commands", code, label.Length == 0 ? code : code + " " + label);
-                        foreach (string name in names) AddWriterChoice(choices, addedChoices, "commands", name, name);
+                        foreach (string commandName in names) AddWriterChoice(choices, addedChoices, "commands", commandName, commandName);
                         AddWriterChoice(choices, addedChoices, "destinations", record.DestinationIP, record.DestinationIP);
                     }
                 }
-                InsertRows("parameters(ticks,source,layout,data)", samples);
-                InsertRows("packets(ticks,source,source_port,destination,destination_port,packet_key,packet_name,outer_source,apid,sequence,status,data)", packets);
-                InsertRows("commands(ticks,source,source_port,destination,destination_port,codes,names,length)", commands);
+                InsertRows("parameters(ticks,layout,data)", samples);
+                InsertRows("packets(ticks,source_port,destination,destination_port,packet_key,packet_name,outer_source,apid,sequence,status,data)", packets);
+                InsertRows("commands(ticks,source_port,destination,destination_port,codes,names,length)", commands);
                 InsertRows("choices(kind,value,label)", choices, " ON CONFLICT(kind,value) DO NOTHING");
                 writer.Query("COMMIT");
             }
             catch { CloseWriter(); throw; }
             foreach (var entry in newLayouts)
             {
-                layouts.Remove(entry.Key);
-                layouts.Add(entry.Key, new Layout { Revision = writerRevision, Id = entry.Value });
+                var cache=layouts.GetValue(entry.Key,_=>new Dictionary<string,long>(StringComparer.Ordinal));
+                foreach(var packet in entry.Value)cache[packet.Key]=packet.Value;
             }
             knownChoices.UnionWith(addedChoices);
             return newLayouts.Count > 0 || addedChoices.Count > 0;
@@ -170,7 +167,7 @@ namespace TelemetryMonitor
         {
             if (writer != null) { writer.Dispose(); writer = null; }
             writerRevision = null;
-            layouts = new ConditionalWeakTable<Parameter[], Layout>();
+            layouts = new ConditionalWeakTable<Parameter[], Dictionary<string,long>>();
             knownChoices.Clear();
         }
     }

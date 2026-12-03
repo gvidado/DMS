@@ -18,11 +18,10 @@ namespace TelemetryMonitor
             }
         }
 
-        private HistoryRecord BeginHistoryPacket(byte[] data,string ip,bool simulated,int port,EventStamp stamp,string destination)
+        private HistoryRecord BeginHistoryPacket(byte[] data,bool simulated,int port,EventStamp stamp,string destination)
         {
             if(History==null||!History.RecordingEnabled||simulated)return null;
             var record=History.Record("PACKET",stamp);
-            record.SourceIP=ip;
             record.SourcePort=port;
             record.DestinationIP=destination??"";
             record.DestinationPort=Config.UdpPort;
@@ -64,7 +63,7 @@ namespace TelemetryMonitor
             var storage=History;
             if(storage==null||!storage.RecordingEnabled)return;
             var record=storage.Record("COMMAND_CAPTURE",EventStamp.At(capture.ObservedMonotonic));
-            record.SourceIP=capture.SourceIP;record.SourcePort=capture.SourcePort;
+            record.SourcePort=capture.SourcePort;
             record.DestinationIP=capture.DestinationIP;record.DestinationPort=capture.DestinationPort;
             record.StoredPayloadLength=capture.Payload.Length;
             var codes=new HashSet<string>(StringComparer.Ordinal);var names=new HashSet<string>(StringComparer.Ordinal);

@@ -1,18 +1,12 @@
 'use strict';
 window.HistoryCurveUI=(()=>{
-  const dialog=element('dialog','history-curve-dialog');dialog.id='history-curve-dialog';
-  dialog.setAttribute('aria-labelledby','history-curve-title');
-  dialog.innerHTML=`<div class="dialog-heading"><h2 id="history-curve-title">历史参数曲线</h2>
-    <button id="history-curve-close" class="icon-button" type="button" aria-label="关闭曲线">×</button></div>
-    <div class="section-pad history-curve-content">
+  const panel=element('section','section-pad history-curve-content hidden');
+  panel.setAttribute('aria-label','曲线绘制');
+  panel.innerHTML=`
       <form id="history-curve-form">
         <div class="history-curve-inputs">
-          <label>开始时间（北京时间）<input id="history-curve-start" type="datetime-local" step="0.001" required></label>
-          <label>结束时间（北京时间）<input id="history-curve-end" type="datetime-local" step="0.001" required></label>
           <label>X 轴<select id="history-curve-x"></select></label>
           <label>Y 轴<select id="history-curve-y" required></select></label>
-          <label id="history-curve-x-source-field" class="hidden">X 轴来源<select id="history-curve-x-source"></select></label>
-          <label>Y 轴来源<select id="history-curve-y-source"></select></label>
           <label id="history-curve-tolerance-field" class="hidden">配对允许时间差（毫秒）<input id="history-curve-tolerance" type="number" min="0" max="60000" step="1" value="80" required></label>
           <label>图形<select id="history-curve-style"><option value="line">折线</option><option value="scatter">散点</option></select></label>
         </div>
@@ -24,32 +18,41 @@ window.HistoryCurveUI=(()=>{
         <canvas id="history-curve-canvas" aria-label="历史参数图"></canvas>
         <div id="history-curve-tip" class="history-curve-tip hidden"></div>
       </div>
-    </div>`;
-  document.body.append(dialog);
-  const h=name=>document.getElementById('history-curve-'+name);
+    `;
+  const h=name=>panel.querySelector('#history-curve-'+name);
   const canvas=h('canvas'),context=canvas.getContext('2d'),area=h('plot-area'),tip=h('tip');
-  let legacy=false,pending=null,data=null,pointsOnScreen=[];
+  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointsOnScreen=[],optionsKey='';
   function label(id){return h(id).selectedOptions[0]?.textContent||'';}
   function syncAxis(){
     const useParameter=!!h('x').value;
-    h('x-source-field').classList.toggle('hidden',!useParameter);
     h('tolerance-field').classList.toggle('hidden',!useParameter);
     h('tolerance').disabled=!useParameter;
   }
   function resetPlot(){data=null;pointsOnScreen=[];area.classList.add('hidden');tip.classList.add('hidden');}
-  function open(settings){
-    legacy=settings.legacy;
-    const params=settings.parameters.filter(item=>item.value).map(item=>({value:item.value,text:item.label||item.value}));
-    h('x').replaceChildren(new Option('时间（北京时间）',''),...params.map(item=>new Option(item.text,item.value)));
-    h('y').replaceChildren(new Option('请选择参数',''),...params.map(item=>new Option(item.text,item.value)));
-    h('y').value=settings.selected?.find(code=>params.some(item=>item.value===code))||params[0]?.value||'';
-    for(const key of ['x-source','y-source'])
-      h(key).replaceChildren(new Option('全部来源',''),...settings.sources.map(item=>new Option(item.label||item.value,item.value)));
-    h('x').value='';h('style').value='line';h('tolerance').value='80';
-    h('start').value=settings.start;h('end').value=settings.end;
-    h('summary').textContent='';h('error').textContent=params.length?'':'当前没有可选的历史参数。';
-    h('plot').disabled=params.length===0;
-    syncAxis();resetPlot();dialog.showModal();
+  function invalidate(){
+    pending?.abort();pending=null;resetPlot();
+    h('summary').textContent='';h('error').textContent='';
+    h('plot').disabled=!h('y').value;
+  }
+  function mount(host,filters,validate){host.append(panel);readFilters=filters;validateFilters=validate;}
+  function setVisible(visible){
+    panel.classList.toggle('hidden',!visible);
+    if(!visible&&pending)invalidate();
+    if(visible)draw();
+  }
+  function setParameters(parameters){
+    const key=JSON.stringify(parameters.map(item=>[item.value,item.label,item.packetName]));
+    if(key===optionsKey)return;
+    optionsKey=key;
+    const x=h('x').value,y=h('y').value;
+    const label=item=>[item.label||item.value,item.packetName].filter(Boolean).join(' · ');
+    h('x').replaceChildren(new Option('时间（北京时间）',''),...parameters.map(item=>new Option(label(item),item.value)));
+    h('y').replaceChildren(new Option('请选择参数',''),...parameters.map(item=>new Option(label(item),item.value)));
+    h('x').value=parameters.some(item=>item.value===x)?x:'';
+    h('y').value=parameters.some(item=>item.value===y)?y:parameters[0]?.value||'';
+    if(x&&!h('x').value)h('style').value='line';
+    syncAxis();invalidate();
+    if(!parameters.length)h('summary').textContent='当前筛选范围内没有可选的历史参数。';
   }
   function fmtNumber(value){
     if(value===0)return '0';
@@ -72,7 +75,7 @@ window.HistoryCurveUI=(()=>{
     return {ratio:value=>(value/magnitude-low)/span,value:part=>Math.max(-Number.MAX_VALUE,Math.min(Number.MAX_VALUE,(low+part*span)*magnitude))};
   }
   function draw(){
-    if(!data||!data.points.length||!dialog.open)return;
+    if(!data||!data.points.length||panel.classList.contains('hidden'))return;
     const width=area.clientWidth,height=area.clientHeight,ratio=window.devicePixelRatio||1;
     if(width<1||height<1)return;
     canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
@@ -131,23 +134,19 @@ window.HistoryCurveUI=(()=>{
   });
   canvas.addEventListener('pointerleave',()=>tip.classList.add('hidden'));
   h('x').addEventListener('change',()=>{syncAxis();h('style').value=h('x').value?'scatter':'line';});
-  for(const key of ['x','y','x-source','y-source','start','end','tolerance'])h(key).addEventListener('change',()=>{
-    pending?.abort();pending=null;resetPlot();h('plot').disabled=!h('y').value;
-    h('summary').textContent='';h('error').textContent='';
-  });
+  for(const key of ['x','y','tolerance'])h(key).addEventListener('change',invalidate);
   h('style').addEventListener('change',draw);
   new ResizeObserver(draw).observe(area);
   h('form').addEventListener('submit',async event=>{
     event.preventDefault();
-    if(!h('form').reportValidity()||!app.user)return;
+    if(!app.user||!validateFilters()||!h('form').reportValidity())return;
     pending?.abort();const request=pending=new AbortController();
     const x=h('x').value,y=h('y').value;
     const labels={xLabel:label('x'),yLabel:label('y')};
     resetPlot();h('error').textContent='';h('summary').textContent='正在查询参数…';h('plot').disabled=true;
     try{
       const response=await fetch('/api/history/curve',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':app.user.csrf},
-        body:JSON.stringify({x,y,legacy,xSource:x?h('x-source').value:'',ySource:h('y-source').value,
-          toleranceMs:x?Number(h('tolerance').value):0,start:h('start').value,end:h('end').value}),signal:request.signal});
+        body:JSON.stringify({...readFilters(),type:'wide',x,y,toleranceMs:x?Number(h('tolerance').value):0}),signal:request.signal});
       const result=await response.json();
       if(pending!==request)return;
       if(!response.ok)throw Error(result.error||'曲线查询失败');
@@ -162,8 +161,7 @@ window.HistoryCurveUI=(()=>{
     }catch(error){if(pending===request&&error.name!=='AbortError'){h('summary').textContent='';h('error').textContent=error.message;}}
     finally{if(pending===request){pending=null;h('plot').disabled=false;}}
   });
-  function close(){pending?.abort();pending=null;resetPlot();if(dialog.open)dialog.close();}
-  h('close').addEventListener('click',close);
-  dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
-  return{open,close};
+  function reset(){invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
+  syncAxis();
+  return{mount,setVisible,setParameters,invalidate,reset,submit:()=>h('form').requestSubmit()};
 })();

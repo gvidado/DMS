@@ -256,7 +256,7 @@ namespace TelemetryMonitor
                 processingDelayMs = Math.Max(0, (RuleSeconds() - stamp.DataSeconds) * 1000);
                 maxProcessingDelayMs = Math.Max(maxProcessingDelayMs, processingDelayMs);
             }
-            var historyRecord = BeginHistoryPacket(data, ip, simulated, sourcePort, stamp, destination);
+            var historyRecord = BeginHistoryPacket(data, simulated, sourcePort, stamp, destination);
             Reading[] historySamples = null;
             int historySampleCount = 0;
             try

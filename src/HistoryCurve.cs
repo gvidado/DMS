@@ -160,6 +160,7 @@ namespace TelemetryMonitor
             if(String.IsNullOrWhiteSpace(y)||x.Length>200||y.Length>200)
                 throw new ArgumentException("请选择有效的坐标轴参数");
             if(tolerance<0||tolerance>60000)throw new ArgumentException("允许时间差应为0至60000毫秒");
+            if(!query.Legacy){xSource="";ySource="";}
             System.Net.IPAddress ip;
             if((xSource.Length>0&&!System.Net.IPAddress.TryParse(xSource,out ip))||
                (ySource.Length>0&&!System.Net.IPAddress.TryParse(ySource,out ip)))throw new ArgumentException("坐标轴来源 IP 无效");

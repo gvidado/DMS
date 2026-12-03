@@ -132,10 +132,10 @@ namespace TelemetryMonitor
             if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后导出");
             try
             {
-                string[] keys=query.Type=="packets"?new[]{"time","sourceIP","sourcePort","destinationIP","destinationPort","packet","apid","sequence","status"}:
-                    new[]{"time","sourceIP","sourcePort","destinationIP","destinationPort","codes","names","length"};
-                string columns=query.Type=="packets"?"时间,来源IP,来源端口,目的IP,目的端口,SPP包,APID,帧计数,状态":
-                    "时间,来源IP,来源端口,目的IP,目的端口,指令编号,指令名称,报文长度";
+                string[] keys=query.Type=="packets"?new[]{"time","sourcePort","destinationIP","destinationPort","packet","apid","sequence","status"}:
+                    new[]{"time","sourcePort","destinationIP","destinationPort","codes","names","length"};
+                string columns=query.Type=="packets"?"时间,来源端口,目的IP,目的端口,SPP包,APID,帧计数,状态":
+                    "时间,来源端口,目的IP,目的端口,指令编号,指令名称,报文长度";
                 output.WriteLine(columns);
                 CompactExportRows(ActiveHistorySettings,query,row=>output.WriteLine(String.Join(",",keys.Select(key=>
                 {
