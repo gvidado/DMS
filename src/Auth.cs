@@ -17,6 +17,7 @@ namespace TelemetryMonitor
         {
             file = Path.Combine(root, "data", "accounts.json");
             users = File.Exists(file) ? JsonFile.Load<List<Account>>(file) : new List<Account>();
+            RefreshTrendParameters();
         }
         public bool SetupRequired { get { lock (Gate) return users.Count == 0; } }
         public static string RandomToken()
@@ -95,17 +96,11 @@ namespace TelemetryMonitor
         public List<string> Selection(Session s) { lock (Gate) return User(s).Selected.ToList(); }
         public List<string> ResolveSelection(Session s, List<Parameter> catalog)
         {
-            HashSet<string> trendIds;
-            return ResolveSelection(s, catalog, out trendIds);
+            return new List<string>(ResolveDisplaySelection(s, catalog).Resolved);
         }
-        internal List<string> ResolveSelection(Session s, List<Parameter> catalog, out HashSet<string> trendIds)
+        internal DisplaySelectionCache ResolveDisplaySelection(Session s, List<Parameter> catalog)
         {
-            lock (Gate)
-            {
-                var selection = CachedSelection(User(s), catalog);
-                trendIds = selection.TrendIds;
-                return new List<string>(selection.Resolved);
-            }
+            lock (Gate) return CachedSelection(User(s), catalog);
         }
         public void Select(Session s, List<string> ids)
         {

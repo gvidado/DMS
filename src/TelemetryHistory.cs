@@ -24,6 +24,7 @@ namespace TelemetryMonitor
         public double LatestDataTime;
         public long LatestObservation;
         public readonly List<EngineeringSample> Samples = new List<EngineeringSample>(Capacity);
+        internal DisplayTrendBuffer DisplayTrend;
         private long serial;
         public void Observe(Reading reading)
         {Observe(reading,Monitor.RuleSeconds(),BeijingTime.Iso(reading.Time));}
@@ -56,22 +57,6 @@ namespace TelemetryMonitor
         }
         private ParameterHistory RuleHistoryById(string id,string source)
         {Dictionary<string,ParameterHistory> stream;ParameterHistory h;return source!=null && engineeringHistory.TryGetValue(source,out stream) && stream.TryGetValue(id,out h)?h:null;}
-        private double[] ReadDisplayTrend(Reading reading)
-        {
-            var history = RuleHistoryById(reading.Id, reading.SourceIP);
-            if (history == null || history.Samples.Count == 0 || reading.EngineeringKind == "text") return null;
-            var values = new List<double>(history.Samples.Count);
-            for (int i = history.Samples.Count - 1; i >= 0; i--)
-            {
-                var sample = history.Samples[i];
-                if (sample.kind == "integer" || sample.kind == "number")
-                {
-                    double value = Convert.ToDouble(sample.value);
-                    if (!Double.IsNaN(value) && !Double.IsInfinity(value)) values.Add(value);
-                }
-            }
-            return values.Count == 0 ? null : values.ToArray();
-        }
         private Dictionary<string, ParameterHistory> EngineeringStream(string source)
         {
             Dictionary<string, ParameterHistory> stream;
@@ -82,6 +67,7 @@ namespace TelemetryMonitor
         {
             ParameterHistory history;
             if (!stream.TryGetValue(reading.Id, out history)) stream[reading.Id] = history = new ParameterHistory();
+            RecordDisplayTrend(history, reading);
             history.Observe(reading,observed,timeUtc);
             history.LatestObservation=++engineeringObservationSerial;
             history.LatestDataTime=dataTime;

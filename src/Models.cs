@@ -115,7 +115,7 @@ namespace TelemetryMonitor
 
     public sealed class Reading
     {
-        internal long DisplayRevision;
+        internal long DisplayRevision, TrendSourceRevision;
         public string PacketEventId="";
         public string Id;
         public string Value;

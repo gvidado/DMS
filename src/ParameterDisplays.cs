@@ -77,6 +77,7 @@ namespace TelemetryMonitor
                 var value = JsonFile.Decode<ParameterDisplayConfiguration>(JsonFile.Encode(incoming)); value.Revision = Guid.NewGuid().ToString("N");
                 user.DisplayLayout = value; user.Selected = value.Screens.SelectMany(screen => screen.Boxes).SelectMany(box => box.Parameters).Distinct().ToList();
                 try { Save(); } catch { user.DisplayLayout = previous; user.Selected = oldSelection; throw; }
+                RefreshTrendParameters();
                 return JsonFile.Decode<ParameterDisplayConfiguration>(JsonFile.Encode(value));
             }
         }

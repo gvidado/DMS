@@ -1,12 +1,13 @@
 'use strict';
 window.RealtimeUI={start(user){
-  let active=true,worker=null,port=null,heartbeat=null,watchdog=null,pollTimer=null,polling=false,authChecking=false,fallback=false;
+  let active=true,worker=null,port=null,heartbeat=null,watchdog=null,pollTimer=null,polling=false,authChecking=false,fallback=false,pollTrendCursor='';
   const alive=()=>active&&app.user===user;
   function clearWatchdog(){clearTimeout(watchdog);watchdog=null;}
   function stopWorker(){clearInterval(heartbeat);heartbeat=null;if(port){try{port.postMessage({type:'detach'});port.close();}catch{}port=null;}if(worker){worker.onerror=null;worker=null;}}
   function deliver(state){
     if(!alive()||!state||!Array.isArray(state.rows))return;
     clearWatchdog();
+    window.ParameterDisplayUI?.applyTrends(state.trendUpdates,state.trendReset);
     if(state.partialRows){
       if(!app.state?.rows)return;
       const updates=state.rows;
@@ -25,7 +26,10 @@ window.RealtimeUI={start(user){
   async function poll(){
     if(!alive()||!fallback||polling)return;polling=true;
     const started=performance.now();
-    try{deliver(await api('state'));}catch{if(alive()){setConnection(false);checkAuth();}}
+    try{
+      const state=await api('state?trends=1&trendAfter='+encodeURIComponent(pollTrendCursor));
+      if(alive()){pollTrendCursor=state.trendCursor||'';deliver(state);}
+    }catch{if(alive()){setConnection(false);checkAuth();}}
     finally{
       polling=false;
       const cadence=document.hidden?2000:['history','history-config'].includes(app.view)?1000:160;
@@ -46,7 +50,7 @@ window.RealtimeUI={start(user){
   }
   if(typeof SharedWorker==='function'){
     try{
-      worker=new SharedWorker('/realtime-worker.js',{name:'telemetry-realtime-v3'});port=worker.port;port.onmessage=workerMessage;port.onmessageerror=startPolling;
+      worker=new SharedWorker('/realtime-worker.js',{name:'telemetry-realtime-v4'});port=worker.port;port.onmessage=workerMessage;port.onmessageerror=startPolling;
       worker.onerror=event=>{event.preventDefault();startPolling();};port.start();port.postMessage({type:'subscribe',session:user.csrf});
       heartbeat=setInterval(()=>{if(alive()&&port)port.postMessage({type:'ping',session:user.csrf});},20000);watchdog=setTimeout(startPolling,4000);
     }catch{startPolling();}

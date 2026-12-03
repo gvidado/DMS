@@ -128,9 +128,10 @@ window.ParameterDisplayUI = (() => {
     const p=app.definitions.get(id),r=(latestRows||new Map()).get(id);let status=r?.status||'待接收';
     if(!p)status='参数已失配';else if(!isActive(p))status='未启用布局';
     if(app.state&&!app.connected)status='连接中断';
-    const valid=p&&isActive(p);return{p,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':'',trend:valid?r?.trend:null};
+    const valid=p&&isActive(p);return{p,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':'',trend:valid?trends.get(id):null};
   }
   let latestRows=new Map(),lastConnected=null;
+  const trends=new Map();
   const entriesByParameter=new WeakMap();
   function updateCell(entry){
     const {p,status,value,time,hex,trend}=reading(entry.id);
@@ -139,28 +140,31 @@ window.ParameterDisplayUI = (() => {
     if(entry.chart)drawTrend(entry,trend,status==='有效');
     if(entry.name&&(!entry.metadataReady||entry.parameter!==p)){entry.parameter=p;entry.metadataReady=true;setNode(entry.name,p?.Name||'参数未找到');setNode(entry.code,p?parameterReference(p):entry.id);if(entry.unit)setNode(entry.unit,p?.Unit||'—');}
   }
-  function drawTrend(entry,samples,valid){
-    if(entry.trendSamples===samples&&entry.trendValid===valid)return;
-    entry.trendSamples=samples;entry.trendValid=valid;
+  function drawTrend(entry,series,valid){
+    if(entry.trendSeries===series&&entry.trendRevision===series?.revision&&entry.trendValid===valid)return;
+    entry.trendSeries=series;entry.trendRevision=series?.revision;entry.trendValid=valid;
     const canvas=entry.chart,ctx=canvas.getContext('2d'),{width,height}=canvas;
     if(!ctx)return;
     ctx.clearRect(0,0,width,height);
-    const count=samples?.length||0;
+    const count=series?.count||0;
     if(!count){
       canvas.setAttribute('aria-label','趋势曲线暂无有效数值');
       ctx.fillStyle='#b6c7ce';ctx.fillRect((width-20)/2,height/2-1,20,2);
       return;
     }
     canvas.setAttribute('aria-label','最近 '+count+' 个有效数值的趋势'+(valid?'':'（当前数据非有效）'));
-    const low=Math.min(...samples),high=Math.max(...samples),span=high-low;
+    const padding=6,bottom=height-padding;
+    // The canvas uses two bitmap pixels per CSS pixel. Keep both extrema in
+    // reception order in each column so short spikes survive the reduction.
+    const {points,low,high}=series.summary(Math.floor((width-2*padding)/2)),span=high-low;
     const scale=Number.isFinite(span)?1:Math.max(Math.abs(low),Math.abs(high));
-    const range=high/scale-low/scale,padding=6,bottom=height-padding;
+    const range=high/scale-low/scale;
     const x=i=>count===1?width/2:padding+i*(width-2*padding)/(count-1);
     const y=value=>range?bottom-(value/scale-low/scale)/range*(height-2*padding):height/2;
     const trace=()=>{
       ctx.beginPath();
-      ctx.moveTo(x(0),y(samples[0]));
-      for(let i=1;i<count;i++)ctx.lineTo(x(i),y(samples[i]));
+      ctx.moveTo(x(0),y(series.at(0)));
+      for(const i of points)if(i)ctx.lineTo(x(i),y(series.at(i)));
     };
     if(count>1){
       trace();ctx.lineTo(x(count-1),bottom);ctx.lineTo(x(0),bottom);ctx.closePath();
@@ -168,7 +172,7 @@ window.ParameterDisplayUI = (() => {
       trace();ctx.strokeStyle=valid?'#148d95':'#7c96a4';
       ctx.lineJoin='round';ctx.lineCap='round';ctx.lineWidth=3;ctx.stroke();
     }
-    ctx.beginPath();ctx.arc(x(count-1),y(samples[count-1]),3,0,2*Math.PI);
+    ctx.beginPath();ctx.arc(x(count-1),y(series.at(count-1)),3,0,2*Math.PI);
     ctx.fillStyle=valid?'#148d95':'#7c96a4';ctx.fill();
   }
   function setNode(el,value){const text=String(value);if(nodeText.get(el)!==text){nodeText.set(el,text);el.textContent=text;el.title=text;}}
@@ -382,9 +386,9 @@ window.ParameterDisplayUI = (() => {
     }poll();
   }
   function activate(view){if(view==='parameters'){renderMonitor();restorePosition();}if(view==='parameter-displays')renderEditor();scheduleViewportSize();}
-  function reset(){rememberPosition(true);persistPositions();for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();if(viewportFrame)cancelAnimationFrame(viewportFrame);if(positionFrame)cancelAnimationFrame(positionFrame);if(restoreFrame)cancelAnimationFrame(restoreFrame);viewportFrame=positionFrame=restoreFrame=0;restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows=new Map();epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;cells.clear();editorCells.clear();entriesByParameter.delete(cells);entriesByParameter.delete(editorCells);$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();}
+  function reset(){rememberPosition(true);persistPositions();for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();if(viewportFrame)cancelAnimationFrame(viewportFrame);if(positionFrame)cancelAnimationFrame(positionFrame);if(restoreFrame)cancelAnimationFrame(restoreFrame);viewportFrame=positionFrame=restoreFrame=0;restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows=new Map();trends.clear();epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;cells.clear();editorCells.clear();entriesByParameter.delete(cells);entriesByParameter.delete(editorCells);$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();}
   window.addEventListener('resize',scheduleViewportSize);
   window.addEventListener('beforeunload',event=>{rememberPosition(true);persistPositions();if(app.user&&dirty){event.preventDefault();event.returnValue='';}});
   window.addEventListener('pagehide',()=>{rememberPosition(true);persistPositions();});
-  return{load,render,applyReadings,activate,reset,rememberPosition};
+  return{load,render,applyReadings,applyTrends:(updates,reset)=>TrendSeries.apply(trends,updates,reset),activate,reset,rememberPosition};
 })();

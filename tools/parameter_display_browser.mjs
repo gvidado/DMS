@@ -6,15 +6,16 @@ const temporary=await mkdtemp(join(root,'test-output','parameter-layout-ui-'));a
 for(const file of ['decoder.json','continuous-rules.json','tc-bindings.json','sequences.json','observed-commands.json','command-send.json'])await rm(join(temporary,'config',file),{force:true});
 await writeFile(join(temporary,'config','parameters.json'),JSON.stringify(['A1','A2','B1'].map((code,i)=>({Id:'test/'+code,Code:code,Name:['加速度','工作状态','电源电压'][i],Group:'工仪全程',Offset:i*2,Length:2,Type:'uint',Scale:i===0?.01:1,Unit:i===0?'m/s²':'V',Supported:true}))));
 const udp=dgram.createSocket('udp4');await new Promise(r=>udp.bind(0,'127.0.0.1',r));const udpPort=udp.address().port;await new Promise(r=>udp.close(r));
-const settings=JSON.parse((await readFile(join(temporary,'config','server.json'),'utf8')).replace(/^\uFEFF/,''));Object.assign(settings,{BindAddress:'127.0.0.1',UdpPort:udpPort,SourceIPs:['127.0.0.1'],MappingConfirmed:true,MulticastGroup:'',MulticastInterface:'',DataTimeoutMs:1000});await writeFile(join(temporary,'config','server.json'),JSON.stringify(settings));
+const settings=JSON.parse((await readFile(join(temporary,'config','server.json'),'utf8')).replace(/^\uFEFF/,''));Object.assign(settings,{BindAddress:'127.0.0.1',UdpPort:udpPort,SourceIPs:['127.0.0.1','127.0.0.2'],MappingConfirmed:true,MulticastGroup:'',MulticastInterface:'',DataTimeoutMs:1000});await writeFile(join(temporary,'config','server.json'),JSON.stringify(settings));
 await writeFile(join(temporary,'config','send-monitor.json'),JSON.stringify({SourceIP:'127.0.0.1',DestinationIP:'127.0.0.2',InterfaceId:'',DestinationPort:0}));
 const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
 let server;function start(){server=spawn(resolve(process.argv[3]),['--local','--root',temporary,'--web-port',String(port)],{windowsHide:true,stdio:'ignore'});}start();
-const base='http://127.0.0.1:'+port,checks=[],errors=[],sender=dgram.createSocket('udp4'),password=randomBytes(18).toString('hex');let browser;
+const base='http://127.0.0.1:'+port,checks=[],errors=[],sender=dgram.createSocket('udp4'),alternateSender=dgram.createSocket('udp4'),password=randomBytes(18).toString('hex');let browser;
+await new Promise(r=>alternateSender.bind(0,'127.0.0.2',r));
 function check(ok,label){assert.ok(ok,label);checks.push(label);console.log('PASS',label);}
 async function until(fn,label='wait'){for(let i=0;i<250;i++){if(await fn())return;await new Promise(r=>setTimeout(r,40));}throw Error('Timed out: '+label);}
 function packet(sequence,value){const b=Buffer.alloc(1030);b.writeUInt16BE(0x0802,0);b.writeUInt16BE(1023,4);b.writeUInt16BE(0x0808,6);b.writeUInt16BE(0xc000|sequence,8);b.writeUInt16BE(1017,10);b.set([0x30,3,25,0],12);b.writeUInt16BE(0x1004,18);b.writeUInt16BE(value,22);b.writeUInt16BE(3,24);b.writeUInt16BE(28,26);let a=0,c=0;for(let i=6;i<b.length-2;i++){a=(a+b[i])%255;c=(c+a)%255;}b[b.length-2]=(255-(a+c)%255)%255;b[b.length-1]=(255-(a+b[b.length-2])%255)%255;return b;}
-async function send(seq,value){await new Promise((r,j)=>sender.send(packet(seq,value),udpPort,'127.0.0.1',e=>e?j(e):r()));}
+async function send(seq,value,from=sender){await new Promise((r,j)=>from.send(packet(seq,value),udpPort,'127.0.0.1',e=>e?j(e):r()));}
 async function stop(){server.kill();await new Promise(r=>server.exitCode!==null?r():server.once('exit',r));}
 try{
  await until(async()=>{try{return(await fetch(base+'/api/auth/me')).ok;}catch{return false;}});
@@ -66,9 +67,31 @@ try{
    await send(4+i,value);
  }
  await until(()=>valueCell.textContent().then(t=>t==='11.18'),'last 160 ms UDP value');
- await until(()=>trend.getAttribute('aria-label').then(label=>label?.includes('最近 10 个')),'full sparkline window');
- const received=await page.evaluate(async()=>(await api('state')).rows.find(r=>r.id==='test/A1').trend);
- check(received?.length===10&&received.every((value,i)=>Math.abs(value-(1109+i)/100)<1e-10),'the server supplies exactly the latest ten engineering values in reception order');
+ const trendState=(after='')=>page.evaluate(cursor=>api('state?trends=1&trendAfter='+encodeURIComponent(cursor)),after);
+ const series=state=>state.trendUpdates.find(item=>item.id==='test/A1');
+ await until(()=>trend.getAttribute('aria-label').then(label=>label?.includes('最近 21 个')),'full live sample count');
+ const seed=await trendState();
+ check(seed.trendReset&&series(seed)?.values.length===21&&series(seed).values.slice(-18).every((value,i)=>Math.abs(value-(1101+i)/100)<1e-10),'the server sends a full seed in reception order');
+ check((await trendState(seed.trendCursor)).trendUpdates.length===0,'polling unchanged telemetry does not resend the trend');
+ await page.evaluate(()=>{
+   window.trendEvents=[];
+   window.trendProbe=new EventSource('/api/events?compact=1&trends=1');
+   window.trendProbe.onmessage=event=>{
+     const state=JSON.parse(event.data),sample=state.trendUpdates.find(item=>item.id==='test/A1');
+     if(sample)window.trendEvents.push(sample);
+   };
+ });
+ await page.waitForFunction(()=>window.trendEvents[0]?.values.length===21);
+ await send(22,2180);await send(23,2200);
+ await until(()=>valueCell.textContent().then(t=>t==='22'),'both engineering samples received');
+ const appended=await trendState(seed.trendCursor);
+ check(!appended.trendReset&&!series(appended).replace&&JSON.stringify(series(appended).values)===JSON.stringify([21.8,22]),'polling sends every new point between refreshes and no older points');
+ await page.waitForFunction(()=>window.trendEvents.slice(1).flatMap(sample=>sample.values).length===2);
+ check(await page.evaluate(()=>{
+   window.trendProbe.close();
+   const [first,...deltas]=window.trendEvents;
+   return first.replace&&deltas.every(sample=>!sample.replace)&&JSON.stringify(deltas.flatMap(sample=>sample.values))===JSON.stringify([21.8,22]);
+ }),'the event stream sends the seed once and then only newly received samples');
  const spark=await trend.evaluate(canvas=>{
    const {width,height}=canvas,pixels=canvas.getContext('2d').getImageData(0,0,width,height).data;
    return {inkRows:Array.from({length:height},(_,y)=>pixels.slice(y*width*4,(y+1)*width*4).some((value,i)=>i%4===3&&value>200)).filter(Boolean).length,
@@ -80,7 +103,40 @@ try{
  const p95=delays[Math.ceil(delays.length*.95)-1];
  console.log('160 MS LIVE DISPLAY',JSON.stringify({frames,displayed:delays.length,p95,max:delays.at(-1)}));
  check(delays.length>=frames-1&&p95<150,'the browser follows consecutive 160 ms UDP frames');
+ const frameValue=sequence=>sequence===517?60000:sequence===518?1:2000+sequence;
+ for(let seq=24;seq<=1027;seq++){
+   await send(seq,frameValue(seq));
+   if(seq%16===0)await new Promise(r=>setTimeout(r,8));
+ }
+ await until(()=>trend.getAttribute('aria-label').then(label=>label?.includes('最近 1000 个')),'rolling trend reaches its maximum');
+ await until(()=>valueCell.textContent().then(t=>t==='30.27'),'last frame received');
+ const capped=await trendState(),cappedSeries=series(capped);
+ check(cappedSeries.values.length===1000&&cappedSeries.values.every((value,i)=>Math.abs(value-frameValue(28+i)*.01)<1e-10),'the trend retains exactly the latest 1000 samples after rollover');
+ const gap=await trendState(appended.trendCursor);
+ check(!gap.trendReset&&series(gap).replace&&series(gap).values.length===1000,'a polling reader that fell behind the window receives a replacement seed');
+ const summarized=await page.evaluate(values=>{
+   const b=new TrendSeries();b.append(values);
+   const result=b.summary(90);
+   return result.low===.01&&result.high===600&&result.points.length<=182&&result.points[0]===0&&result.points.at(-1)===999&&
+     result.points.some(i=>b.at(i)===.01)&&result.points.some(i=>b.at(i)===600)&&result.points.every((point,i)=>i===0||point>result.points[i-1]);
+ },cappedSeries.values);
+ check(summarized,'the compact plot keeps peak, trough and the window endpoints in reception order');
+ await send(1,3300,alternateSender);await until(()=>valueCell.textContent().then(t=>t==='33'),'second loopback source');
+ const switched=await trendState(capped.trendCursor);
+ check(series(switched).replace&&series(switched).values.length===1&&series(switched).values[0]===33,'switching source replaces the trend with that source’s own history');
+ await send(1028,3030);await until(()=>valueCell.textContent().then(t=>t==='30.3'),'return to first source');
+ check(series(await trendState(switched.trendCursor)).values.length===1000,'returning to the original source restores its full trend window');
  const clonePage=await context.newPage();clonePage.on('pageerror',e=>errors.push(e.message));await clonePage.goto(base+'/?section=data&view=parameters');await clonePage.locator('#workspace').waitFor({state:'visible'});await clonePage.locator('#pd-screen-tabs button').last().click();check(await page.locator('#pd-screen-tabs button.active').textContent()==='画面1','other pages may select a different screen without switching this page');
+ await clonePage.locator('#pd-screen-tabs button').first().click();
+ await until(()=>clonePage.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-trend').getAttribute('aria-label').then(label=>label?.includes('最近 1000 个')),'new tab receives the complete trend from the shared worker');
+ const pollingPage=await context.newPage();pollingPage.on('pageerror',e=>errors.push(e.message));
+ await pollingPage.addInitScript(()=>{globalThis.SharedWorker=undefined;});
+ await pollingPage.goto(base+'/?section=data&view=parameters');
+ await pollingPage.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-trend').waitFor({state:'visible'});
+ await until(()=>pollingPage.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-trend').getAttribute('aria-label').then(label=>label?.includes('最近 1000 个')),'HTTP fallback bootstraps the trend');
+ await send(1029,3050);
+ await until(()=>pollingPage.locator('#pd-monitor-canvas [data-parameter-id="test/A1"] .pd-value').textContent().then(t=>t==='30.5'),'HTTP fallback applies fresh samples');
+ await pollingPage.close();
  await page.screenshot({path:join(root,'test-output','parameter-displays','monitor.png'),fullPage:true});
  await page.evaluate(()=>navigate('parameter-displays',true));await page.locator('#pd-edit-screen').selectOption(original.Screens[0].Id);await page.locator('#pd-screen-name').fill('本地草稿');await page.locator('#pd-screen-name').dispatchEvent('change');
  await clonePage.evaluate(async()=>{const c=await api('parameter-displays');c.Screens[0].Name='其他页面更新';await api('parameter-displays',{configuration:c});});await page.locator('#pd-save').click();await until(()=>page.locator('#pd-error').textContent().then(t=>t.includes('其他页面')));check(await page.locator('#pd-screen-name').inputValue()==='本地草稿','concurrent save conflict preserves the unsaved local draft');
@@ -113,6 +169,7 @@ try{
  await page.screenshot({path:join(dirname(resolve(process.argv[3])),'fixed-row-heights.png'),fullPage:true});
  await page.evaluate(()=>navigate('judgments',true));await page.locator('#rule-new').click();
  await page.locator('#rule-parameter').selectOption('test/A1');await page.locator('#rule-name').fill('IF模板验证');
+ await page.locator('#rule-source').selectOption('127.0.0.1');
  await page.locator('#rule-template-if').click();const ifScript=await page.locator('#rule-script').inputValue();
  check(['InitRegion','StateRegion','ResultRegion','if(this.value > 0) then','RET=Normal;','RET=Error;'].every(part=>ifScript.includes(part)),'IF template supplies all three regions and both judgment outcomes');
  await page.locator('#rule-save').click();await page.locator('#rule-dialog').waitFor({state:'hidden'});
@@ -146,8 +203,9 @@ try{
  await page.waitForFunction(()=>!document.getElementById('pd-save').disabled);
  await page.evaluate(()=>navigate('parameters',true));
  check(await page.locator('#pd-monitor-canvas .pd-trend').count()===0,'disabling trends removes the column from the monitor');
+ check((await trendState()).trendUpdates.length===0,'disabled trends are omitted from the subscription');
  await page.screenshot({path:join(dirname(resolve(process.argv[3])),'row-height-guidance.png'),fullPage:true});
  assert.deepEqual(errors,[]);check(true,'layout editing, reception and refresh have no JavaScript errors');
  await writeFile(join(dirname(resolve(process.argv[3])),'parameter-display-browser-report.json'),JSON.stringify({checks:checks.length,details:checks},null,2));
  await writeFile(join(root,'test-output','parameter-displays','browser-report.json'),JSON.stringify({checks:checks.length,details:checks},null,2));console.log('All '+checks.length+' parameter display checks passed.');
-}finally{sender.close();await browser?.close();await stop();assert.ok(resolve(temporary).startsWith(join(root,'test-output')+'\\'));await rm(temporary,{recursive:true,force:true});}
+}finally{sender.close();alternateSender.close();await browser?.close();await stop();assert.ok(resolve(temporary).startsWith(join(root,'test-output')+'\\'));await rm(temporary,{recursive:true,force:true});}

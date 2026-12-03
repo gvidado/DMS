@@ -5,13 +5,34 @@ using System.Linq;
 namespace TelemetryMonitor
 {
     internal sealed class DisplaySelectionCache
-    {internal Account Account;internal List<string> Selected,Resolved;internal ParameterDisplayConfiguration Layout;internal HashSet<string> TrendIds;}
+    {
+        internal Account Account;
+        internal List<string> Selected, Resolved;
+        internal ParameterDisplayConfiguration Layout;
+        internal HashSet<string> TrendIds;
+        internal string TrendRevision;
+    }
     public sealed partial class Auth
     {
         private List<Parameter> selectionCatalog;
         private HashSet<string> selectionValid;
         private Dictionary<string,string> selectionLegacy;
         private readonly Dictionary<string,DisplaySelectionCache> selectionCache=new Dictionary<string,DisplaySelectionCache>();
+        private volatile HashSet<string> trendParameters = new HashSet<string>();
+        internal HashSet<string> TrendParameters { get { return trendParameters; } }
+
+        private static IEnumerable<string> EnabledTrendParameters(ParameterDisplayConfiguration layout)
+        {
+            return layout == null ? Enumerable.Empty<string>() :
+                layout.Screens.SelectMany(screen => screen.Boxes).Where(box => box.ShowTrend).SelectMany(box => box.Parameters);
+        }
+
+        private void RefreshTrendParameters()
+        {
+            var enabled = new HashSet<string>(users.SelectMany(user => EnabledTrendParameters(user.DisplayLayout)));
+            if (!trendParameters.SetEquals(enabled)) trendParameters = enabled;
+        }
+
         private DisplaySelectionCache CachedSelection(Account account,List<Parameter> catalog)
         {
             if(!Object.ReferenceEquals(selectionCatalog,catalog))
@@ -34,18 +55,9 @@ namespace TelemetryMonitor
                 }
                 if(seen.Add(resolved))result.Add(resolved);
             }
-            HashSet<string> trendIds = null;
-            if (account.DisplayLayout != null)
-            {
-                foreach (var box in account.DisplayLayout.Screens.SelectMany(screen => screen.Boxes))
-                {
-                    if (!box.ShowTrend) continue;
-                    foreach (string id in box.Parameters)
-                        if (seen.Contains(id)) (trendIds ?? (trendIds = new HashSet<string>())).Add(id);
-                }
-            }
+            var trendIds = new HashSet<string>(EnabledTrendParameters(account.DisplayLayout).Where(seen.Contains));
             cached = new DisplaySelectionCache { Account = account, Selected = account.Selected,
-                Layout = account.DisplayLayout, Resolved = result, TrendIds = trendIds };
+                Layout = account.DisplayLayout, Resolved = result, TrendIds = trendIds, TrendRevision = Guid.NewGuid().ToString("N") };
             selectionCache[account.Username] = cached;
             return cached;
         }

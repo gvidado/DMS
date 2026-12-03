@@ -454,13 +454,14 @@ namespace TelemetryMonitor
                     }
                     string packetEventId = historyRecord == null ? Guid.NewGuid().ToString("N") : historyRecord.Id;
                     long displayRevision = fields.Length == 0 ? 0 : Interlocked.Increment(ref liveReadingRevision);
+                    if (fields.Length > 0) RefreshDisplayTrendSelection();
                     foreach (Parameter def in fields)
                     {
                         Reading reading = Protocol.Decode(data, p, def, cfg, now);
                         reading.DisplayRevision = displayRevision;
-                        Values[def.Id] = reading;
                         reading.SourceIP = ip; reading.SourcePort = sourcePort; reading.PacketEventId = packetEventId;
                         RecordEngineering(stream, reading, observed, dataTime, timeUtc);
+                        Values[def.Id] = reading;
                         if (historySamples != null) historySamples[historySampleCount++] = reading;
                         if (reading.Status != "有效")
                         {
@@ -520,30 +521,25 @@ namespace TelemetryMonitor
             }
         }
 
-        private class LiveSnapshotRow
+        private sealed class LiveSnapshotRow
         {
             public string id, value, raw, hexSource, status, time;
             public int? sequence;
             internal DateTime ReceivedAt;
         }
-        private sealed class LiveTrendSnapshotRow : LiveSnapshotRow
-        {
-            public double[] trend;
-        }
-
         internal sealed class LiveReadingCursor
         {
             internal long Revision, Generation;
             internal List<string> Selection;
-            internal HashSet<string> TrendIds;
             internal Settings Configuration;
             internal string DecoderRevision, Mode;
+            internal string TrendCursor;
             internal string[] Status;
         }
 
         public object Snapshot(List<string> selected) { return Snapshot(selected, null); }
 
-        internal object Snapshot(List<string> selected, LiveReadingCursor cursor, HashSet<string> trendIds = null)
+        internal object Snapshot(List<string> selected, LiveReadingCursor cursor, DisplaySelectionCache trendSelection = null, string trendAfter = null)
         {
             var rows = new List<LiveSnapshotRow>();
             object snapshot;
@@ -554,9 +550,22 @@ namespace TelemetryMonitor
                 double dataNow = HistorySeconds();
                 string mode = Demo ? "demo" : Listening ? "live" : "stopped";
                 string revision = DecoderRevision;
-                bool partial = cursor != null && cursor.Selection != null && cursor.Generation == generation &&
+                List<DisplayTrendUpdate> trendUpdates = null;
+                bool trendReset = false;
+                string trendCursor = null;
+                long trendRevision = 0;
+                if (trendSelection != null)
+                {
+                    RefreshDisplayTrendSelection();
+                    trendUpdates = new List<DisplayTrendUpdate>();
+                    string prefix = trendInstance + ":" + generation + ":" + revision + ":" + trendSelection.TrendRevision + ":";
+                    string prior = cursor == null ? trendAfter : cursor.TrendCursor;
+                    trendReset = prior == null || !prior.StartsWith(prefix, StringComparison.Ordinal) ||
+                        !Int64.TryParse(prior.Substring(prefix.Length), out trendRevision) || trendRevision < 0 || trendRevision > liveReadingRevision;
+                    trendCursor = prefix + liveReadingRevision;
+                }
+                bool partial = !trendReset && cursor != null && cursor.Selection != null && cursor.Generation == generation &&
                     Object.ReferenceEquals(cursor.Configuration, Config) && cursor.DecoderRevision == revision && cursor.Mode == mode &&
-                    Object.ReferenceEquals(cursor.TrendIds, trendIds) &&
                     (Object.ReferenceEquals(cursor.Selection, selected) || cursor.Selection.SequenceEqual(selected));
                 if (cursor != null && !partial) cursor.Status = new string[selected.Count];
                 for (int i = 0; i < selected.Count; i++)
@@ -573,28 +582,26 @@ namespace TelemetryMonitor
                         rows.Add(new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = status, time = "—" });
                         continue;
                     }
-                    double[] trend = trendIds != null && trendIds.Contains(id) ? ReadDisplayTrend(value) : null;
-                    LiveSnapshotRow row = trend == null ? new LiveSnapshotRow() : new LiveTrendSnapshotRow { trend = trend };
-                    row.id = id;
-                    row.value = value.Value;
-                    row.raw = value.Raw;
-                    row.hexSource = value.HexSource;
-                    row.status = status;
-                    row.ReceivedAt = value.Time;
-                    row.sequence = value.Sequence;
-                    rows.Add(row);
+                    if (trendSelection != null && trendSelection.TrendIds.Contains(id) &&
+                        (trendReset || value.DisplayRevision > trendRevision))
+                    {
+                        var trend = ReadDisplayTrend(value, trendRevision, trendReset);
+                        if (trend != null) trendUpdates.Add(trend);
+                    }
+                    rows.Add(new LiveSnapshotRow { id = id, value = value.Value, raw = value.Raw,
+                        hexSource = value.HexSource, status = status, ReceivedAt = value.Time, sequence = value.Sequence });
                 }
                 if (cursor != null)
                 {
                     cursor.Revision = liveReadingRevision;
                     cursor.Generation = generation;
                     cursor.Selection = selected;
-                    cursor.TrendIds = trendIds;
+                    cursor.TrendCursor = trendCursor;
                     cursor.Configuration = Config;
                     cursor.Mode = mode;
                     cursor.DecoderRevision = revision;
                 }
-                snapshot = new { mode, partialRows = partial, serverTime = BeijingTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                snapshot = new { mode, partialRows = partial, trendReset, trendCursor, trendUpdates, serverTime = BeijingTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                     monitoringState = stoppingTogether ? "stopping" : Listening ? "running" : "stopped", received = Received, accepted = Accepted, invalid = Invalid, duplicates = Duplicates, lost = Lost, outOfOrder = OutOfOrder, filtered = Filtered, bytes = Bytes, sendMonitor = Outgoing.Info(),
                     elapsed = started == DateTime.MinValue ? 0 : (now - started).TotalSeconds, error = Error, packet = packetInfo, rows = rows,
                     processingDelayMs=Math.Round(processingDelayMs,3),maxProcessingDelayMs=Math.Round(maxProcessingDelayMs,3),
