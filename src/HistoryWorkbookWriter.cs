@@ -21,6 +21,9 @@ namespace TelemetryMonitor
         private Stream sheetStream;
         private XmlWriter sheet;
         private int row;
+        private string rowNumber;
+        private readonly StringBuilder numericCells=new StringBuilder(8192);
+        private readonly char[] numericChunk=new char[8192];
 
         internal HistoryWorkbookWriter(Stream output)
         {zip=new ZipArchive(new PositionedOutput(output),ZipArchiveMode.Create,true);}
@@ -64,7 +67,7 @@ namespace TelemetryMonitor
             sheet.WriteAttributeString("topLeftCell","A2");sheet.WriteAttributeString("state","frozen");sheet.WriteEndElement();
             sheet.WriteEndElement();sheet.WriteEndElement();
             sheet.WriteStartElement("sheetData",Spreadsheet);
-            row=1;sheet.WriteStartElement("row",Spreadsheet);sheet.WriteAttributeString("r","1");
+            row=1;rowNumber="1";sheet.WriteStartElement("row",Spreadsheet);sheet.WriteAttributeString("r","1");
             Cell(0,"时间",false);
             for(int i=0;i<columns.Length;i++)
             {
@@ -90,13 +93,13 @@ namespace TelemetryMonitor
                 string literal=Convert.ToString(text,CultureInfo.InvariantCulture);
                 ValueCell(i+1,literal,Convert.ToString(kind));
             }
-            sheet.WriteEndElement();
+            FlushNumbers();sheet.WriteEndElement();
         }
         private void StartRow(string time)
         {
             if(row>=WorksheetRows){FinishSheet();StartSheet();}
-            row++;
-            sheet.WriteStartElement("row",Spreadsheet);sheet.WriteAttributeString("r",row.ToString(CultureInfo.InvariantCulture));
+            row++;rowNumber=row.ToString(CultureInfo.InvariantCulture);
+            sheet.WriteStartElement("row",Spreadsheet);sheet.WriteAttributeString("r",rowNumber);
             Cell(0,time.Replace('T',' '),false);
         }
         internal void Add(CompactHistoryHit hit)
@@ -104,19 +107,41 @@ namespace TelemetryMonitor
             StartRow(hit.Cells[0]);
             for(int i=0;i<columns.Length;i++)
                 if(hit.Cells[i+2]!=null)ValueCell(i+1,hit.Cells[i+2],hit.Kinds[i]);
-            sheet.WriteEndElement();
+            FlushNumbers();sheet.WriteEndElement();
         }
         private void ValueCell(int column,string literal,string kind)
         {
             double number;
             bool numeric=(kind=="number"||kind=="integer")&&literal.Length<=15&&
                 Double.TryParse(literal,NumberStyles.Float,CultureInfo.InvariantCulture,out number)&&!Double.IsNaN(number)&&!Double.IsInfinity(number);
-            Cell(column,literal,numeric);
+            // Only known numeric XML characters enter the contiguous output buffer.
+            // Other numeric spellings and all text stay on the normal XML writer path.
+            if(numeric && PlainNumber(literal))
+            {
+                numericCells.Append("<c r=\"").Append(addresses[column]).Append(rowNumber)
+                    .Append("\" t=\"n\"><v>").Append(literal).Append("</v></c>");
+                if(numericCells.Length>=numericChunk.Length-64)FlushNumbers();
+            }
+            else {FlushNumbers();Cell(column,literal,numeric);}
+
+        }
+        private static bool PlainNumber(string value)
+        {
+            foreach(char c in value)if((c<'0'||c>'9')&&c!='.'&&c!='-'&&c!='+'&&c!='e'&&c!='E')return false;
+            return true;
+        }
+        private void FlushNumbers()
+        {
+            int length=numericCells.Length;
+            if(length==0)return;
+            numericCells.CopyTo(0,numericChunk,0,length);
+            sheet.WriteRaw(numericChunk,0,length);
+            numericCells.Clear();
         }
         private void Cell(int column,string value,bool numeric)
         {
             if(value.Length>32767)throw new InvalidDataException("参数文本超过Excel单元格32767字符限制，请使用数据底座JSONL导出");
-            sheet.WriteStartElement("c",Spreadsheet);sheet.WriteAttributeString("r",addresses[column]+row);
+            sheet.WriteStartElement("c",Spreadsheet);sheet.WriteAttributeString("r",addresses[column]+rowNumber);
             sheet.WriteAttributeString("t",numeric?"n":"inlineStr");
             if(numeric)sheet.WriteElementString("v",Spreadsheet,value);
             else

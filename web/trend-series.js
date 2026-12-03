@@ -6,15 +6,19 @@ class TrendSeries {
   constructor(){
     this.values=new Float64Array(TrendSeries.capacity);
     this.next=0;this.count=0;this.revision=0;
+    this.constantTail=0;this.lastValue=undefined;
   }
 
   append(values){
+    let changed=this.constantTail<TrendSeries.capacity;
     for(const value of values){
+      if(value===this.lastValue)this.constantTail=Math.min(TrendSeries.capacity,this.constantTail+1);
+      else{this.constantTail=1;this.lastValue=value;changed=true;}
       this.values[this.next]=value;
       this.next=(this.next+1)%TrendSeries.capacity;
     }
     this.count=Math.min(TrendSeries.capacity,this.count+values.length);
-    this.revision++;
+    if(changed&&values.length)this.revision++;
   }
 
   at(index){return this.values[(this.next+TrendSeries.capacity-this.count+index)%TrendSeries.capacity];}

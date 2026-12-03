@@ -53,7 +53,7 @@ window.HistoryCurveUI=(()=>{
   const h=name=>panel.querySelector('#history-curve-'+name),pick=name=>picker.querySelector('#history-curve-y-'+name);
   const canvas=h('canvas'),context=canvas.getContext('2d'),area=h('plot-area'),tip=h('tip'),pin=h('pin'),pinText=h('pin-text'),marker=h('marker');
   const axisPageSize=160,colors=['#126690','#bf4b28','#238057','#7849a5','#ad6a13','#b63c78','#187f85','#5c6d2c','#4c57b1','#7f5240'];
-  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointBuckets=new Map(),pinned=null;
+  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointBuckets=[],bucketColumns=0,pinned=null,hovered=null,hoverFrame=0,pointer=null;
   let parameters=[],axisLookup=new Map(),axisPage=0,axisTimer,selectedY=new Set(),draftY=new Set(),yPage=0,yTimer;
   function color(index){return colors[index]||'hsl('+((index*137.508)%360)+' 62% 39%)';}
   function syncAxis(){
@@ -68,7 +68,7 @@ window.HistoryCurveUI=(()=>{
   }
   function clearPin(){pinned=null;pin.classList.add('hidden');marker.classList.add('hidden');}
   function resetPlot(){
-    data=null;lastDraw=null;pointBuckets.clear();clearPin();
+    data=null;lastDraw=null;pointBuckets=[];cancelHover();clearPin();
     for(const name of ['plot-area','tip','legend'])h(name).classList.add('hidden');
   }
   function invalidate(){
@@ -151,6 +151,52 @@ window.HistoryCurveUI=(()=>{
     const span=high-low;
     return {ratio:value=>(value/magnitude-low)/span,value:part=>Math.max(-Number.MAX_VALUE,Math.min(Number.MAX_VALUE,(low+part*span)*magnitude))};
   }
+  // For dense scatter plots, stamp subpixel-antialiased circles on one transparent layer.
+  // Picking still uses the original projected coordinates of every sample.
+  let dotLayer=null;
+  function scatterLayer(width,height,ratio){
+    if(dotLayer&&dotLayer.width===width&&dotLayer.height===height&&dotLayer.ratio===ratio){
+      dotLayer.clear();return dotLayer;
+    }
+    const layer=document.createElement('canvas');
+    layer.width=width;layer.height=height;
+    const ctx=layer.getContext('2d'),image=ctx.createImageData(width,height),rgba=image.data;
+    const size=2*Math.ceil(2.6*ratio+1)+1,half=(size-1)/2,phases=4;
+    const stamp=document.createElement('canvas');
+    stamp.width=stamp.height=size;
+    const brush=stamp.getContext('2d',{willReadFrequently:true});
+    const masks=[];
+    for(let y=0;y<phases;y++)for(let x=0;x<phases;x++){
+      brush.clearRect(0,0,size,size);brush.beginPath();brush.arc(half+x/phases,half+y/phases,2.6*ratio,0,2*Math.PI);brush.fill();
+      const alpha=brush.getImageData(0,0,size,size).data,mask=[];
+      for(let p=0;p<size*size;p++)if(alpha[p*4+3])
+        mask.push(((Math.floor(p/size)-half)*width+p%size-half)*4,alpha[p*4+3]);
+      masks.push(mask);
+    }
+    let red,green,blue;
+    return dotLayer={width,height,ratio,
+      clear(){rgba.fill(0);},
+      color(css){brush.fillStyle=css;brush.fillRect(0,0,1,1);[red,green,blue]=brush.getImageData(0,0,1,1).data;},
+      dot(x,y){
+        const qx=Math.round(x*ratio*phases),qy=Math.round(y*ratio*phases);
+        const base=(Math.floor(qy/phases)*width+Math.floor(qx/phases))*4;
+        const mask=masks[(qy%phases)*phases+qx%phases];
+        for(let i=0;i<mask.length;i+=2){
+          const p=base+mask[i],a=mask[i+1],old=rgba[p+3];
+          if(a===255||old===0){
+            rgba[p]=red;rgba[p+1]=green;rgba[p+2]=blue;rgba[p+3]=a;
+          }else{
+            const keep=old*(1-a/255),total=a+keep;
+            rgba[p]=(red*a+rgba[p]*keep)/total;
+            rgba[p+1]=(green*a+rgba[p+1]*keep)/total;
+            rgba[p+2]=(blue*a+rgba[p+2]*keep)/total;
+            rgba[p+3]=total;
+          }
+        }
+      },
+      paint(){ctx.putImageData(image,0,0);context.drawImage(layer,0,0,width/ratio,height/ratio);}
+    };
+  }
   let lastDraw=null;
   function draw(){
     if(!data||panel.classList.contains('hidden'))return;
@@ -180,28 +226,33 @@ window.HistoryCurveUI=(()=>{
       context.fillText(data.timeAxis?fmtTime(value,timeSpan):fmtNumber(value),x,bottom+17);
     }
     context.strokeStyle='#87a8bd';context.beginPath();context.moveTo(left,top);context.lineTo(left,bottom);context.lineTo(right,bottom);context.stroke();
-    pointBuckets.clear();
+    bucketColumns=Math.ceil(width/24)+1;
+    pointBuckets=[];cancelHover();
     let pinnedAt=null;
     context.save();context.beginPath();context.rect(left-4,top-4,widthPlot+8,heightPlot+8);context.clip();
     const line=style==='line';
+    const raster=!line && data.series.reduce((sum,item)=>sum+item.points.length,0)>=3000 && pixelWidth*pixelHeight<=4000000 &&
+      ratio<=3 && width>=160 && height>=100 ? scatterLayer(pixelWidth,pixelHeight,ratio):null;
     for(const series of data.series){
       const drawLine=line&&series.points.length>1,drawDots=!line||series.points.length<=60;
       context.strokeStyle=series.color;context.fillStyle=series.color;context.lineWidth=1.6;
-      const path=drawLine?new Path2D():null,dots=drawDots?new Path2D():null;
+      if(raster)raster.color(series.color);
+      const path=drawLine?new Path2D():null,dots=drawDots&&!raster?new Path2D():null;
       for(let i=0;i<series.points.length;i++){
         const point=series.points[i],px=left+xAxis.ratio(point.x)*widthPlot,py=bottom-yAxis.ratio(point.y)*heightPlot;
         const item={series,point,px,py,order:i};
         if(pinned?.point===point)pinnedAt=item;
-        const key=Math.floor(px/24)+','+Math.floor(py/24);
-        let bucket=pointBuckets.get(key);
-        if(!bucket)pointBuckets.set(key,bucket=[]);
+        const key=Math.floor(py/24)*bucketColumns+Math.floor(px/24);
+        const bucket=pointBuckets[key]||(pointBuckets[key]=[]);
         bucket.push(item);
         if(path){if(i===0)path.moveTo(px,py);else path.lineTo(px,py);}
+        if(raster)raster.dot(px,py);
         if(dots){dots.moveTo(px+2.6,py);dots.arc(px,py,2.6,0,2*Math.PI);}
       }
       if(path)context.stroke(path);
       if(dots)context.fill(dots);
     }
+    if(raster)raster.paint();
     context.restore();
     context.fillStyle='#224963';context.textAlign='center';context.fillText(data.xLabel,left+widthPlot/2,height-11,widthPlot);
     context.textAlign='left';context.fillText(data.yLabel,left,11,widthPlot);
@@ -215,14 +266,13 @@ window.HistoryCurveUI=(()=>{
   }
   function place(box,x,y){
     const gap=12;
-    let left=x+gap,top=y+gap;
-    if(left+box.offsetWidth>area.clientWidth-6)left=x-gap-box.offsetWidth;
-    if(top+box.offsetHeight>area.clientHeight-6)top=y-gap-box.offsetHeight;
-    box.style.left=Math.max(6,Math.min(left,area.clientWidth-box.offsetWidth-6))+'px';
-    box.style.top=Math.max(6,Math.min(top,area.clientHeight-box.offsetHeight-6))+'px';
+    const w=box.offsetWidth,h=box.offsetHeight,right=area.clientWidth-6,bottom=area.clientHeight-6;
+    const left=x+gap+w>right?x-gap-w:x+gap,top=y+gap+h>bottom?y-gap-h:y+gap;
+    box.style.left=Math.max(6,Math.min(left,right-w))+'px';
+    box.style.top=Math.max(6,Math.min(top,bottom-h))+'px';
   }
   function showPin(item){
-    pinned=item;pinText.textContent=readout(item);
+    cancelHover();pinned=item;pinText.textContent=readout(item);
     pin.style.setProperty('--series-color',item.series.color);
     marker.style.setProperty('--series-color',item.series.color);
     marker.style.left=item.px+'px';marker.style.top=item.py+'px';
@@ -232,9 +282,9 @@ window.HistoryCurveUI=(()=>{
   function nearest(event){
     const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left-canvas.clientLeft,y=event.clientY-rect.top-canvas.clientTop;
     let best=null,distance=18*18;
-    for(let bx=Math.floor((x-18)/24);bx<=Math.floor((x+18)/24);bx++)
+    for(let bx=Math.max(0,Math.floor((x-18)/24));bx<bucketColumns&&bx<=Math.floor((x+18)/24);bx++)
       for(let by=Math.floor((y-18)/24);by<=Math.floor((y+18)/24);by++){
-        const bucket=pointBuckets.get(bx+','+by);
+        const bucket=pointBuckets[by*bucketColumns+bx];
         if(!bucket)continue;
         for(const item of bucket){
           const value=(item.px-x)**2+(item.py-y)**2;
@@ -244,13 +294,25 @@ window.HistoryCurveUI=(()=>{
       }
     return best;
   }
-  canvas.addEventListener('pointermove',event=>{
-    if(pinned)return;
-    const item=nearest(event);
+  function cancelHover(){
+    if(hoverFrame)cancelAnimationFrame(hoverFrame);
+    hoverFrame=0;pointer=null;hovered=null;tip.classList.add('hidden');
+  }
+  function updateHover(){
+    hoverFrame=0;
+    if(!pointer||pinned)return;
+    const item=nearest(pointer);
+    if(item===hovered)return;
+    hovered=item;
     if(!item){tip.classList.add('hidden');return;}
     tip.textContent=readout(item);tip.classList.remove('hidden');place(tip,item.px,item.py);
+  }
+  canvas.addEventListener('pointermove',event=>{
+    if(pinned)return;
+    pointer=event;
+    if(!hoverFrame)hoverFrame=requestAnimationFrame(updateHover);
   });
-  canvas.addEventListener('pointerleave',()=>tip.classList.add('hidden'));
+  canvas.addEventListener('pointerleave',cancelHover);
   canvas.addEventListener('click',event=>{const item=nearest(event);if(item)showPin(item);});
   h('pin-close').addEventListener('click',clearPin);
   panel.addEventListener('keydown',event=>{if(event.key==='Escape'&&pinned){clearPin();event.preventDefault();}});
@@ -313,7 +375,7 @@ window.HistoryCurveUI=(()=>{
       }
     }finally{if(pending===request){pending=null;syncY();h('cancel').classList.add('hidden');}}
   });
-  function reset(){if(picker.open)picker.close();invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
+  function reset(){dotLayer=null;if(picker.open)picker.close();invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
   renderAxisOptions();syncAxis();invalidate();
   return{mount,setVisible,setParameters,invalidate,reset,submit:()=>h('form').requestSubmit()};
 })();

@@ -67,9 +67,71 @@ namespace TelemetryMonitor
             lock(historyExportGate){HistoryExportTicket ticket;if(!historyExportTickets.TryGetValue(token,out ticket)||ticket.Username!=session.Username||ticket.Format!=format||(DateTime.UtcNow-ticket.Created).TotalMinutes>10)throw new ArgumentException("导出请求已过期或不属于当前账号，请重新点击导出");return ticket.Query.Copy();}
         }
         // Large history pages and initial trend windows can dwarf a single live update.
+        private static void WriteHistoryString(TextWriter writer,string value)
+        {
+            if(value==null){writer.Write("null");return;}
+            for(int i=0;i<value.Length;i++)
+            {
+                char c=value[i];
+                if(c<32 || c=='"' || c=='\\' || Char.IsSurrogate(c) || c=='\u2028' || c=='\u2029')
+                {
+                    writer.Write(JsonFile.Encode(value));
+                    return;
+                }
+            }
+            writer.Write('"');writer.Write(value);writer.Write('"');
+        }
+
+        private static void WriteHistoryMatrix(HttpListenerContext ctx,Dictionary<string,object> page,string[][] rows)
+        {
+            var header=new Dictionary<string,object>(page);
+            header.Remove("rows");
+            string metadata=JsonFile.Encode(header);
+            var response=ctx.Response;
+            response.ContentType="application/json; charset=utf-8";
+            response.Headers["Vary"]="Accept-Encoding";
+            response.SendChunked=true;
+            Stream output=response.OutputStream;
+            bool gzip=AcceptsGzip(ctx.Request.Headers["Accept-Encoding"]);
+            if(gzip)
+            {
+                response.Headers["Content-Encoding"]="gzip";
+                output=new System.IO.Compression.GZipStream(output,System.IO.Compression.CompressionLevel.Fastest,true);
+            }
+            try
+            {
+                using(var writer=new StreamWriter(output,new UTF8Encoding(false),32768,true))
+                {
+                    writer.Write(metadata.Substring(0,metadata.Length-1));
+                    writer.Write(",\"rows\":[");
+                    for(int row=0;row<rows.Length;row++)
+                    {
+                        if(row!=0)writer.Write(',');
+                        writer.Write('[');
+                        var cells=rows[row];
+                        for(int i=0;i<cells.Length;i++)
+                        {
+                            if(i!=0)writer.Write(',');
+                            WriteHistoryString(writer,cells[i]);
+                        }
+                        writer.Write(']');
+                    }
+                    writer.Write("]}");
+                }
+            }
+            finally{if(gzip)output.Dispose();}
+        }
+
         private static void DataJson(HttpListenerContext ctx,object value)
         {
             var response=ctx.Response;
+            var page=value as Dictionary<string,object>;
+            object data;
+            if(page!=null && page.TryGetValue("rows",out data))
+            {
+                var rows=data as string[][];
+                if(rows!=null && rows.Length>=128){WriteHistoryMatrix(ctx,page,rows);return;}
+            }
             var bytes=Encoding.UTF8.GetBytes(JsonFile.Encode(value));
             response.ContentType="application/json; charset=utf-8";
             response.Headers["Vary"]="Accept-Encoding";

@@ -179,7 +179,10 @@ window.ParameterDisplayUI = (() => {
     const padding=6,bottom=height-padding;
     // The canvas uses two bitmap pixels per CSS pixel. Keep both extrema in
     // reception order in each column so short spikes survive the reduction.
-    const {points,low,high}=series.summary(Math.floor((width-2*padding)/2)),span=high-low;
+    const {points,low,high}=series.constantTail===count
+      ? {points:[count-1],low:series.lastValue,high:series.lastValue}
+      : series.summary(Math.floor((width-2*padding)/2));
+    const span=high-low;
     const scale=Number.isFinite(span)?1:Math.max(Math.abs(low),Math.abs(high));
     const range=high/scale-low/scale;
     const x=i=>count===1?width/2:padding+i*(width-2*padding)/(count-1);
