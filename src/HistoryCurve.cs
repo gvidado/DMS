@@ -222,24 +222,7 @@ namespace TelemetryMonitor
                     for (int i = 0; i < references.Length; i++) axes.Add(references[i], i);
                     int horizontalIndex = -1;
                     if (x.Length != 0 && !axes.TryGetValue(x, out horizontalIndex)) axes.Add(x, horizontalIndex = axes.Count);
-                    compactHistory.VisitCurveFrames(root, ActiveHistorySettings, query, axes, check, (ticks, samples) =>
-                    {
-                        HistoryCurveSample horizontal;
-                        if (samples.TryGetValue(horizontalIndex, out horizontal) && horizontal != null)
-                        {
-                            for (int i = 0; i < curves.Length; i++)
-                            {
-                                HistoryCurveSample vertical;
-                                samples.TryGetValue(i, out vertical);
-                                curves[i].Add(ticks, horizontal, vertical);
-                            }
-                        }
-                        else
-                        {
-                            foreach (var sample in samples)
-                                if (sample.Key < curves.Length) curves[sample.Key].Add(ticks, null, sample.Value);
-                        }
-                    });
+                    compactHistory.VisitCurveFrames(root, ActiveHistorySettings, query, axes, horizontalIndex, curves, check);
                 }
                 var series=references.Select((reference,index)=>HistoryCurveSeries.Finish(reference,curves[index])).ToArray();
                 if(single)return series[0];

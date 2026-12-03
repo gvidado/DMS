@@ -56,6 +56,8 @@ namespace TelemetryMonitor
             private bool healthy = true, ready, packetMetadata, transaction;
             internal readonly string Revision;
             internal long ReturnedAt,Deadline;
+            // A reader is leased to one request at a time. Layout hashes identify immutable field definitions.
+            internal Dictionary<string,string[][]> LayoutFields=new Dictionary<string,string[][]>(StringComparer.Ordinal);
 
             internal HistoryReader(CompactHistoryStore store, HistoryPostgresClient database, string revision)
             { this.store = store; this.database = database; Revision = revision; }

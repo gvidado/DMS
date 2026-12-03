@@ -53,7 +53,7 @@ window.HistoryCurveUI=(()=>{
   const h=name=>panel.querySelector('#history-curve-'+name),pick=name=>picker.querySelector('#history-curve-y-'+name);
   const canvas=h('canvas'),context=canvas.getContext('2d'),area=h('plot-area'),tip=h('tip'),pin=h('pin'),pinText=h('pin-text'),marker=h('marker');
   const axisPageSize=160,colors=['#126690','#bf4b28','#238057','#7849a5','#ad6a13','#b63c78','#187f85','#5c6d2c','#4c57b1','#7f5240'];
-  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointsOnScreen=[],pinned=null;
+  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointBuckets=new Map(),pinned=null;
   let parameters=[],axisLookup=new Map(),axisPage=0,axisTimer,selectedY=new Set(),draftY=new Set(),yPage=0,yTimer;
   function color(index){return colors[index]||'hsl('+((index*137.508)%360)+' 62% 39%)';}
   function syncAxis(){
@@ -68,7 +68,7 @@ window.HistoryCurveUI=(()=>{
   }
   function clearPin(){pinned=null;pin.classList.add('hidden');marker.classList.add('hidden');}
   function resetPlot(){
-    data=null;pointsOnScreen=[];clearPin();
+    data=null;lastDraw=null;pointBuckets.clear();clearPin();
     for(const name of ['plot-area','tip','legend'])h(name).classList.add('hidden');
   }
   function invalidate(){
@@ -151,11 +151,16 @@ window.HistoryCurveUI=(()=>{
     const span=high-low;
     return {ratio:value=>(value/magnitude-low)/span,value:part=>Math.max(-Number.MAX_VALUE,Math.min(Number.MAX_VALUE,(low+part*span)*magnitude))};
   }
+  let lastDraw=null;
   function draw(){
     if(!data||panel.classList.contains('hidden'))return;
     const width=area.clientWidth,height=area.clientHeight,ratio=window.devicePixelRatio||1;
     if(width<1||height<1)return;
-    canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+    const style=h('style').value;
+    if(lastDraw&&lastDraw.data===data&&lastDraw.width===width&&lastDraw.height===height&&lastDraw.ratio===ratio&&lastDraw.style===style)return;
+    lastDraw={data,width,height,ratio,style};
+    const pixelWidth=Math.round(width*ratio),pixelHeight=Math.round(height*ratio);
+    if(canvas.width!==pixelWidth||canvas.height!==pixelHeight){canvas.width=pixelWidth;canvas.height=pixelHeight;}
     context.setTransform(ratio,0,0,ratio,0,0);context.clearRect(0,0,width,height);
     const left=width<540?72:91,right=width-24,top=24,bottom=height-49;
     const xAxis=axis(data.xMinimum,data.xMaximum,data.timeAxis),yAxis=axis(data.yMinimum,data.yMaximum,false);
@@ -175,32 +180,33 @@ window.HistoryCurveUI=(()=>{
       context.fillText(data.timeAxis?fmtTime(value,timeSpan):fmtNumber(value),x,bottom+17);
     }
     context.strokeStyle='#87a8bd';context.beginPath();context.moveTo(left,top);context.lineTo(left,bottom);context.lineTo(right,bottom);context.stroke();
-    pointsOnScreen=[];
+    pointBuckets.clear();
+    let pinnedAt=null;
     context.save();context.beginPath();context.rect(left-4,top-4,widthPlot+8,heightPlot+8);context.clip();
-    const line=h('style').value==='line';
+    const line=style==='line';
     for(const series of data.series){
-      const projected=series.points.map(point=>({series,point,px:left+xAxis.ratio(point.x)*widthPlot,py:bottom-yAxis.ratio(point.y)*heightPlot}));
-      for(const item of projected)pointsOnScreen.push(item);
+      const drawLine=line&&series.points.length>1,drawDots=!line||series.points.length<=60;
       context.strokeStyle=series.color;context.fillStyle=series.color;context.lineWidth=1.6;
-      if(line&&projected.length>1){
-        context.beginPath();
-        projected.forEach((item,index)=>{
-          if(index===0)context.moveTo(item.px,item.py);else context.lineTo(item.px,item.py);
-        });
-        context.stroke();
+      const path=drawLine?new Path2D():null,dots=drawDots?new Path2D():null;
+      for(let i=0;i<series.points.length;i++){
+        const point=series.points[i],px=left+xAxis.ratio(point.x)*widthPlot,py=bottom-yAxis.ratio(point.y)*heightPlot;
+        const item={series,point,px,py,order:i};
+        if(pinned?.point===point)pinnedAt=item;
+        const key=Math.floor(px/24)+','+Math.floor(py/24);
+        let bucket=pointBuckets.get(key);
+        if(!bucket)pointBuckets.set(key,bucket=[]);
+        bucket.push(item);
+        if(path){if(i===0)path.moveTo(px,py);else path.lineTo(px,py);}
+        if(dots){dots.moveTo(px+2.6,py);dots.arc(px,py,2.6,0,2*Math.PI);}
       }
-      if(!line||projected.length<=60)for(const item of projected){
-        context.beginPath();context.arc(item.px,item.py,2.6,0,Math.PI*2);context.fill();
-      }
+      if(path)context.stroke(path);
+      if(dots)context.fill(dots);
     }
     context.restore();
     context.fillStyle='#224963';context.textAlign='center';context.fillText(data.xLabel,left+widthPlot/2,height-11,widthPlot);
     context.textAlign='left';context.fillText(data.yLabel,left,11,widthPlot);
     tip.classList.add('hidden');
-    if(pinned){
-      const point=pointsOnScreen.find(item=>item.point===pinned.point);
-      if(point)showPin(point);
-    }
+    if(pinnedAt)showPin(pinnedAt);
   }
   function readout(item){
     const {point}=item;
@@ -226,10 +232,16 @@ window.HistoryCurveUI=(()=>{
   function nearest(event){
     const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left-canvas.clientLeft,y=event.clientY-rect.top-canvas.clientTop;
     let best=null,distance=18*18;
-    for(const item of pointsOnScreen){
-      const value=(item.px-x)**2+(item.py-y)**2;
-      if(value<distance){best=item;distance=value;}
-    }
+    for(let bx=Math.floor((x-18)/24);bx<=Math.floor((x+18)/24);bx++)
+      for(let by=Math.floor((y-18)/24);by<=Math.floor((y+18)/24);by++){
+        const bucket=pointBuckets.get(bx+','+by);
+        if(!bucket)continue;
+        for(const item of bucket){
+          const value=(item.px-x)**2+(item.py-y)**2;
+          if(value<distance||(best&&value===distance&&(item.series.index<best.series.index||
+              (item.series===best.series&&item.order<best.order)))){best=item;distance=value;}
+        }
+      }
     return best;
   }
   canvas.addEventListener('pointermove',event=>{
@@ -284,7 +296,7 @@ window.HistoryCurveUI=(()=>{
       const result=await HistoryRequests.json('curve',{controller:request,timeout:38000,
         body:{...readFilters(),type:'wide',x,y,toleranceMs:x?Number(h('tolerance').value):0}});
       if(pending!==request)return;
-      const series=result.series.map((item,index)=>({...item,label:names.get(item.parameter)||item.parameter,color:color(index)}));
+      const series=result.series.map((item,index)=>({...item,index,label:names.get(item.parameter)||item.parameter,color:color(index)}));
       const count=series.reduce((total,item)=>total+item.points.length,0);
       if(!count){
         h('summary').textContent=result.unmatched?'没有满足时间差的采样点（未配对 '+result.unmatched+' 个）':'这个时间范围内没有可绘图的有效数值。';

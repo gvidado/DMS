@@ -193,9 +193,12 @@ namespace TelemetryMonitor
                 Check(BeijingTime.Format(BeijingTime.At(utc))==BeijingTime.Format(utc),"formatting an already-converted Beijing value never adds eight hours twice");
                 var curveCells = new[] { new[] { "跳过 ] \" \\", "text", "有效" }, null,
                     new[] { "9007199254740993", "integer", "有效" } };
-                var curveFrame = new CompactCurveFrame(System.Text.Encoding.UTF8.GetBytes("\0 " + HistoryJson.Encode(curveCells)), 1);
-                var curveCell = curveFrame.Read(2);
-                Check(curveCell.SequenceEqual(curveCells[2]) && curveFrame.Read(3) == null,
+                var curveFrame = new CompactCurveFrame();
+                curveFrame.Open(System.Text.Encoding.UTF8.GetBytes("\0 " + HistoryJson.Encode(curveCells)));
+                string valueText,valueKind,qualityText;
+                Check(curveFrame.Read(2,false,out valueText,out valueKind,out qualityText) &&
+                    new[]{valueText,valueKind,qualityText}.SequenceEqual(curveCells[2]) &&
+                    !curveFrame.Read(3,false,out valueText,out valueKind,out qualityText),
                     "projected history curve cells skip nulls and escaped text and preserve exact integers");
                 Console.WriteLine("All " + count + " protocol checks passed."); return 0;
             }

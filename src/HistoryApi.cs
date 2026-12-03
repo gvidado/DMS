@@ -66,12 +66,32 @@ namespace TelemetryMonitor
             string token=Query(request,"ticket");if(token.Length==0)return ReadHistoryQuery(request);
             lock(historyExportGate){HistoryExportTicket ticket;if(!historyExportTickets.TryGetValue(token,out ticket)||ticket.Username!=session.Username||ticket.Format!=format||(DateTime.UtcNow-ticket.Created).TotalMinutes>10)throw new ArgumentException("导出请求已过期或不属于当前账号，请重新点击导出");return ticket.Query.Copy();}
         }
+        // Large history pages and initial trend windows can dwarf a single live update.
+        private static void DataJson(HttpListenerContext ctx,object value)
+        {
+            var response=ctx.Response;
+            var bytes=Encoding.UTF8.GetBytes(JsonFile.Encode(value));
+            response.ContentType="application/json; charset=utf-8";
+            response.Headers["Vary"]="Accept-Encoding";
+            if(bytes.Length>=16384 && AcceptsGzip(ctx.Request.Headers["Accept-Encoding"]))
+            {
+                response.Headers["Content-Encoding"]="gzip";
+                response.SendChunked=true;
+                using(var zip=new System.IO.Compression.GZipStream(response.OutputStream,System.IO.Compression.CompressionLevel.Fastest,true))
+                    zip.Write(bytes,0,bytes.Length);
+            }
+            else
+            {
+                response.ContentLength64=bytes.Length;
+                response.OutputStream.Write(bytes,0,bytes.Length);
+            }
+        }
         private bool HandleHistoryStorage(HttpListenerContext ctx,Session session)
         {
             string path=ctx.Request.Url.AbsolutePath,method=ctx.Request.HttpMethod;if(!path.StartsWith("/api/history/",StringComparison.Ordinal))return false;
             if(historyStorage==null)throw new InvalidOperationException(historyStartupError);
             if(path=="/api/history/status"&&method=="GET"){Json(ctx.Response,historyStorage.Status(),200);return true;}
-            if(path=="/api/history/query"&&(method=="GET"||method=="POST")){Json(ctx.Response,historyStorage.ReadHistory(method=="POST"?ReadHistoryBody(ctx.Request):ReadHistoryQuery(ctx.Request)),200);return true;}
+            if(path=="/api/history/query"&&(method=="GET"||method=="POST")){DataJson(ctx,historyStorage.ReadHistory(method=="POST"?ReadHistoryBody(ctx.Request):ReadHistoryQuery(ctx.Request)));return true;}
             if(path=="/api/history/curve"&&method=="POST")
             {
                 var body=Body(ctx.Request,4*1024*1024);
@@ -87,7 +107,7 @@ namespace TelemetryMonitor
                     ?new string[0]:collection.Cast<object>().Select(item=>item as string??"").ToArray();
                 var result=historyStorage.ReadHistoryCurve(ReadHistoryBody(body),Text(body,"x").Trim(),y,
                     Text(body,"xSource").Trim(),Text(body,"ySource").Trim(),tolerance,single);
-                Json(ctx.Response,result,200);return true;
+                DataJson(ctx,result);return true;
             }
             if(path=="/api/history/options"&&method=="GET"){Json(ctx.Response,historyStorage.ReadHistoryOptions(Query(ctx.Request,"refresh")=="true",HistoryTrue(Query(ctx.Request,"legacy"))),200);return true;}
             if(path=="/api/history/export-ticket"&&method=="POST"){Json(ctx.Response,PrepareHistoryExport(ctx.Request,session),200);return true;}

@@ -102,7 +102,7 @@ namespace TelemetryMonitor
                     (request.trends != null && request.trends.Length > 128) || (request.seed != null && request.seed.Length > 128))
                     throw new ArgumentException("每批最多读取128个参数");
                 var selection = auth.ResolveDisplaySelection(session, liveMonitor.Catalog);
-                Json(ctx.Response, liveMonitor.ParameterViewportSnapshot(selection, request), 200);
+                DataJson(ctx, liveMonitor.ParameterViewportSnapshot(selection, request));
                 return true;
             }
             if (ctx.Request.Url.AbsolutePath != "/api/parameter-displays") return false;

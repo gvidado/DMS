@@ -104,12 +104,6 @@ namespace TelemetryMonitor
             return result;
         }
 
-        private void CompactExportRows(HistoryStorageConfiguration settings, HistoryQuery query, Action<Dictionary<string,object>> consume)
-        {
-            foreach(var hit in compactHistory.Scan(root,settings,query,new CompactHistoryCursor(),null,false,unlimited:true))
-                consume(hit.Row);
-        }
-
         // Export is bounded by the time when the request was made, even with collection active.
         private static void SetCompactExportRange(HistoryQuery query)
         {
@@ -137,8 +131,10 @@ namespace TelemetryMonitor
                 int blocks=Math.Max(1,(columns.Length+HistoryWorkbookWriter.ParametersPerSheet-1)/HistoryWorkbookWriter.ParametersPerSheet);
                 for(int block=0;block<blocks;block++)
                 {
-                    workbook.StartColumns(columns.Skip(block*HistoryWorkbookWriter.ParametersPerSheet).Take(HistoryWorkbookWriter.ParametersPerSheet).ToArray());
-                    CompactExportRows(settings,query,workbook.Add);
+                    var selected=columns.Skip(block*HistoryWorkbookWriter.ParametersPerSheet).Take(HistoryWorkbookWriter.ParametersPerSheet).ToArray();
+                    workbook.StartColumns(selected);
+                    foreach(var hit in compactHistory.Scan(root,settings,query,new CompactHistoryCursor(),null,false,unlimited:true,workbookColumns:selected))
+                        workbook.Add(hit);
                 }
             }
         }
@@ -148,16 +144,11 @@ namespace TelemetryMonitor
             if(query.Legacy){ExportHistory(query,output);return;}
             if(query.Type!="packets"&&query.Type!="commands")throw new ArgumentException("参数历史请导出 Excel");
             SetCompactExportRange(query);
-            string[] keys=query.Type=="packets"?new[]{"time","sourcePort","destinationIP","destinationPort","packet","apid","sequence","status"}:
-                new[]{"time","sourcePort","destinationIP","destinationPort","codes","names","length"};
             string columns=query.Type=="packets"?"时间,来源端口,目的IP,目的端口,SPP包,APID,帧计数,状态":
                 "时间,来源端口,目的IP,目的端口,指令编号,指令名称,报文长度";
             output.WriteLine(columns);
-            CompactExportRows(ActiveHistorySettings,query,row=>output.WriteLine(String.Join(",",keys.Select(key=>
-            {
-                object value=row[key];var array=value as string[];
-                return Monitor.CsvCell(array!=null?String.Join(" / ",array):Convert.ToString(value));
-            }))));
+            foreach(var hit in compactHistory.Scan(root,ActiveHistorySettings,query,new CompactHistoryCursor(),null,false,unlimited:true))
+                output.WriteLine(String.Join(",",Array.ConvertAll(hit.Cells,Monitor.CsvCell)));
         }
     }
 }

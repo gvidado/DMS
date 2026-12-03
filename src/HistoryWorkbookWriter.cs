@@ -77,10 +77,7 @@ namespace TelemetryMonitor
         }
         internal void Add(Dictionary<string,object> record)
         {
-            if(row>=WorksheetRows){FinishSheet();StartSheet();}
-            row++;
-            sheet.WriteStartElement("row",Spreadsheet);sheet.WriteAttributeString("r",row.ToString(CultureInfo.InvariantCulture));
-            Cell(0,Convert.ToString(record["time"],CultureInfo.InvariantCulture).Replace('T',' '),false);
+            StartRow(Convert.ToString(record["time"],CultureInfo.InvariantCulture));
             var values=record["values"] as Dictionary<string,object>;
             for(int i=0;i<columns.Length;i++)
             {
@@ -91,12 +88,30 @@ namespace TelemetryMonitor
                 if(value==null||!value.TryGetValue("value",out text)||text==null)continue;
                 value.TryGetValue("valueKind",out kind);
                 string literal=Convert.ToString(text,CultureInfo.InvariantCulture);
-                double number;
-                bool numeric=(Convert.ToString(kind)=="number"||Convert.ToString(kind)=="integer")&&literal.Length<=15&&
-                    Double.TryParse(literal,NumberStyles.Float,CultureInfo.InvariantCulture,out number)&&!Double.IsNaN(number)&&!Double.IsInfinity(number);
-                Cell(i+1,literal,numeric);
+                ValueCell(i+1,literal,Convert.ToString(kind));
             }
             sheet.WriteEndElement();
+        }
+        private void StartRow(string time)
+        {
+            if(row>=WorksheetRows){FinishSheet();StartSheet();}
+            row++;
+            sheet.WriteStartElement("row",Spreadsheet);sheet.WriteAttributeString("r",row.ToString(CultureInfo.InvariantCulture));
+            Cell(0,time.Replace('T',' '),false);
+        }
+        internal void Add(CompactHistoryHit hit)
+        {
+            StartRow(hit.Cells[0]);
+            for(int i=0;i<columns.Length;i++)
+                if(hit.Cells[i+2]!=null)ValueCell(i+1,hit.Cells[i+2],hit.Kinds[i]);
+            sheet.WriteEndElement();
+        }
+        private void ValueCell(int column,string literal,string kind)
+        {
+            double number;
+            bool numeric=(kind=="number"||kind=="integer")&&literal.Length<=15&&
+                Double.TryParse(literal,NumberStyles.Float,CultureInfo.InvariantCulture,out number)&&!Double.IsNaN(number)&&!Double.IsInfinity(number);
+            Cell(column,literal,numeric);
         }
         private void Cell(int column,string value,bool numeric)
         {

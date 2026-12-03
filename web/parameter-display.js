@@ -137,23 +137,45 @@ window.ParameterDisplayUI = (() => {
     const {p,status,value,time,hex,trend}=reading(entry.id);
     setNode(entry.value,value);if(entry.hex)setNode(entry.hex,hex?'HEX '+hex:'');if(entry.time)setNode(entry.time,time);
     if(entry.status){setNode(entry.status,status);const cls='status-tag '+statusClass(status);if(entry.status.className!==cls)entry.status.className=cls;}
-    if(entry.chart)drawTrend(entry,trend,status==='有效');
+    if(entry.chart)queueTrend(entry,trend,status==='有效');
     if(entry.name&&(!entry.metadataReady||entry.parameter!==p)){entry.parameter=p;entry.metadataReady=true;setNode(entry.name,p?.Name||'参数未找到');setNode(entry.code,p?parameterReference(p):entry.id);if(entry.unit)setNode(entry.unit,p?.Unit||'—');}
+  }
+  // Give scrolling and the current-value cells priority over batches of canvas work.
+  const pendingCharts=new Map();
+  let chartFrame=0;
+  function queueTrend(entry,series,valid){
+    if(pendingCharts.has(entry)||entry.trendSeries!==series||entry.trendRevision!==series?.revision||entry.trendValid!==valid){
+      pendingCharts.set(entry,{series,valid});
+      if(!chartFrame)chartFrame=requestAnimationFrame(paintCharts);
+    }
+  }
+  function paintCharts(){
+    chartFrame=0;
+    if(document.hidden||!['parameters','parameter-displays'].includes(app.view)){pendingCharts.clear();return;}
+    const deadline=performance.now()+4;
+    for(const [entry,{series,valid}] of pendingCharts){
+      pendingCharts.delete(entry);
+      if(entry.row.isConnected)drawTrend(entry,series,valid);
+      if(performance.now()>=deadline)break;
+    }
+    if(pendingCharts.size)chartFrame=requestAnimationFrame(paintCharts);
   }
   function drawTrend(entry,series,valid){
     if(entry.trendSeries===series&&entry.trendRevision===series?.revision&&entry.trendValid===valid)return;
     entry.trendSeries=series;entry.trendRevision=series?.revision;entry.trendValid=valid;
     const canvas=entry.chart,count=series?.count||0,{width,height}=canvas;
+    if(canvas.style.visibility)canvas.style.visibility='';
     canvas.classList.toggle('pd-trend-empty',!count);
     if(!count){
-      canvas.setAttribute('aria-label','趋势曲线暂无有效数值');
+      entry.chartLabel='趋势曲线暂无有效数值';canvas.setAttribute('aria-label',entry.chartLabel);
       entry.chartContext?.clearRect(0,0,width,height);
       return;
     }
     const ctx=entry.chartContext||(entry.chartContext=canvas.getContext('2d'));
     if(!ctx)return;
     ctx.clearRect(0,0,width,height);
-    canvas.setAttribute('aria-label','最近 '+count+' 个有效数值的趋势'+(valid?'':'（当前数据非有效）'));
+    const label='最近 '+count+' 个有效数值的趋势'+(valid?'':'（当前数据非有效）');
+    if(entry.chartLabel!==label){entry.chartLabel=label;canvas.setAttribute('aria-label',label);}
     const padding=6,bottom=height-padding;
     // The canvas uses two bitmap pixels per CSS pixel. Keep both extrema in
     // reception order in each column so short spikes survive the reduction.
@@ -162,16 +184,15 @@ window.ParameterDisplayUI = (() => {
     const range=high/scale-low/scale;
     const x=i=>count===1?width/2:padding+i*(width-2*padding)/(count-1);
     const y=value=>range?bottom-(value/scale-low/scale)/range*(height-2*padding):height/2;
-    const trace=()=>{
-      ctx.beginPath();
-      ctx.moveTo(x(0),y(series.at(0)));
-      for(const i of points)if(i)ctx.lineTo(x(i),y(series.at(i)));
-    };
     if(count>1){
-      trace();ctx.lineTo(x(count-1),bottom);ctx.lineTo(x(0),bottom);ctx.closePath();
-      ctx.fillStyle=valid?'#148d9520':'#7c96a418';ctx.fill();
-      trace();ctx.strokeStyle=valid?'#148d95':'#7c96a4';
-      ctx.lineJoin='round';ctx.lineCap='round';ctx.lineWidth=3;ctx.stroke();
+      const path=new Path2D();
+      path.moveTo(x(0),y(series.at(0)));
+      for(const i of points)if(i)path.lineTo(x(i),y(series.at(i)));
+      const fill=new Path2D(path);
+      fill.lineTo(x(count-1),bottom);fill.lineTo(x(0),bottom);fill.closePath();
+      ctx.fillStyle=valid?'#148d9520':'#7c96a418';ctx.fill(fill);
+      ctx.strokeStyle=valid?'#148d95':'#7c96a4';
+      ctx.lineJoin='round';ctx.lineCap='round';ctx.lineWidth=3;ctx.stroke(path);
     }
     ctx.beginPath();ctx.arc(x(count-1),y(series.at(count-1)),3,0,2*Math.PI);
     ctx.fillStyle=valid?'#148d95':'#7c96a4';ctx.fill();
@@ -399,17 +420,33 @@ window.ParameterDisplayUI = (() => {
     // Read all viewport geometry before changing the tables.
     for(const {b,group,first,last} of windows){
       if(first!==group.first||last!==group.last){
-        const entries=new Map(),nodes=[];
-        for(let i=first;i<last;i++){
-          const entry=group.entries.get(i)||makeRow(b.Parameters[group.start+i*group.step],b);
-          entries.set(i,entry);nodes.push(entry.row);
+        const recycled=[];
+        for(const [i,entry] of group.entries)if(i<first||i>=last){
+          pendingCharts.delete(entry);entry.row.remove();group.entries.delete(i);recycled.push(entry);
+        }
+        let before=group.bottom;
+        for(let i=last-1;i>=first;i--){
+          let entry=group.entries.get(i);
+          if(!entry){
+            const id=b.Parameters[group.start+i*group.step];
+            entry=recycled.pop();
+            if(entry){
+              entry.id=id;entry.row.dataset.parameterId=id;entry.metadataReady=false;
+              if(entry.chart){
+                entry.chart.style.visibility='hidden';entry.chart.removeAttribute('aria-label');
+                entry.chartLabel=null;entry.trendValid=undefined;
+              }
+              updateCell(entry);
+            }else entry=makeRow(id,b);
+            group.entries.set(i,entry);group.tbody.insertBefore(entry.row,before);
+          }
+          before=entry.row;
         }
         group.top.firstChild.style.height=first*b.RowHeight+'px';
         group.bottom.firstChild.style.height=(group.rows-last)*b.RowHeight+'px';
-        group.tbody.replaceChildren(group.top,...nodes,group.bottom);
-        Object.assign(group,{first,last,entries});
+        group.first=first;group.last=last;
       }
-      for(const entry of group.entries.values())visible.push(entry);
+      for(let i=first;i<last;i++)visible.push(group.entries.get(i));
     }
     visibleEntries=visible;
     const ids=new Map();
@@ -478,6 +515,7 @@ window.ParameterDisplayUI = (() => {
     rememberPosition(true);persistPositions();
     for(const frame of [viewportFrame,positionFrame,restoreFrame,rowFrame])if(frame)cancelAnimationFrame(frame);
     viewportFrame=positionFrame=restoreFrame=rowFrame=0;
+    cancelAnimationFrame(chartFrame);chartFrame=0;pendingCharts.clear();
     clearTimeout(viewportTimer);viewportRequest=null;viewportBatches=[];requestedRows.clear();seededTrends.clear();visibleEntries=[];viewportUnavailable=false;lastViewportFetch=-Infinity;
     restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows.clear();trends.clear();
     epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;

@@ -154,11 +154,12 @@ namespace TelemetryMonitor
             int count=PQntuples(result),columns=PQnfields(result);
             var rows=new List<Dictionary<string,string>>(count);var names=new string[columns];
             for(int c=0;c<columns;c++)names[c]=Read(PQfname(result,c));
+            byte[] textBuffer=new byte[256];
             for(int r=0;r<count;r++)
             {
                 if(deadline!=0&&(r&31)==0)CheckDeadline(deadline);
-                var row=new Dictionary<string,string>();
-                for(int c=0;c<columns;c++)row[names[c]]=PQgetisnull(result,r,c)!=0?null:ReadValue(result,r,c);
+                var row=new Dictionary<string,string>(columns);
+                for(int c=0;c<columns;c++)row[names[c]]=PQgetisnull(result,r,c)!=0?null:ReadValue(result,r,c,ref textBuffer);
                 rows.Add(row);
             }
             return rows;
@@ -215,13 +216,13 @@ namespace TelemetryMonitor
             }
             catch{if(result!=IntPtr.Zero)PQclear(result);throw;}
         }
-        private static string ReadValue(IntPtr result,int row,int column)
+        private static string ReadValue(IntPtr result,int row,int column,ref byte[] bytes)
         {
             int length=PQgetlength(result,row,column);
             if(length==0)return "";
-            var bytes=new byte[length];
+            if(bytes.Length<length)bytes=new byte[Math.Max(length,Math.Min(65536,bytes.Length*2))];
             Marshal.Copy(PQgetvalue(result,row,column),bytes,0,length);
-            return Encoding.UTF8.GetString(bytes);
+            return Encoding.UTF8.GetString(bytes,0,length);
         }
         // Uses a separate libpq cancellation connection. The query's owning thread still
         // performs PQclear/PQfinish after PQexec returns; another thread never frees it.

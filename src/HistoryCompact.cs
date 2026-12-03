@@ -37,7 +37,7 @@ namespace TelemetryMonitor
         internal long Ticks, Id;
 
         internal Dictionary<string, object> Row;
-        internal string[] Cells;
+        internal string[] Cells, Kinds;
     }
 
     internal struct CompactDatabaseFrame
@@ -137,13 +137,36 @@ namespace TelemetryMonitor
         {
             // Pre-upgrade rows and databases deliberately lack packet ownership.
             string columns=database.HasPacketMetadata()?",packet_key,packet_name":",NULL AS packet_key,NULL AS packet_name";
-            return database.Query("SELECT id,pg_catalog.encode(fields,'base64') AS fields"+columns+" FROM "+Schema+"layouts")
-                .ToDictionary(row=>Number(row,"id"),row=>new StoredLayout
-                {
+            var known=database.LayoutFields;
+            string fields="pg_catalog.encode(fields,'base64')";
+            string[] args=new string[0];
+            if(known.Count!=0)
+            {
+                fields="CASE WHEN hash IN (SELECT pg_catalog.jsonb_array_elements_text($1::jsonb)) THEN NULL ELSE "+fields+" END";
+                args=new[]{HistoryJson.Encode(known.Keys.ToArray())};
+            }
+            var rows=database.Query("SELECT id,hash,"+fields+" AS fields"+columns+" FROM "+Schema+"layouts",args);
+            var result=new Dictionary<long,StoredLayout>(rows.Count);
+            var next=new Dictionary<string,string[][]>(StringComparer.Ordinal);
+            int fieldCount=0;
+            foreach(var row in rows)
+            {
+                string hash=row["hash"];
+                string[][] decoded;
+                if(!known.TryGetValue(hash,out decoded))decoded=Decode<string[][]>(Convert.FromBase64String(row["fields"]));
+                result.Add(Number(row,"id"),new StoredLayout {
                     PacketId=String.IsNullOrEmpty(row["packet_key"])?UnknownPacket:row["packet_key"],
                     PacketName=String.IsNullOrEmpty(row["packet_name"])?"未记录":row["packet_name"],
-                    Fields=Decode<string[][]>(Convert.FromBase64String(row["fields"]))
+                    Fields=decoded
                 });
+                if(next.Count<128 && decoded.Length<=24000-fieldCount)
+                {
+                    next.Add(hash,decoded);
+                    fieldCount+=decoded.Length;
+                }
+            }
+            database.LayoutFields=next;
+            return result;
         }
 
         private static long Number(Dictionary<string, string> row, string field)
@@ -191,47 +214,64 @@ namespace TelemetryMonitor
             return row;
         }
 
-        private static CompactHistoryHit ParameterHit(CompactDatabaseFrame frame, StoredLayout layout, int[] indices,
-            int[] visibleIndices, HistorySelection quality, Dictionary<string,int> displayColumns)
+        private static string[] EventCsv(Dictionary<string,string> record,string[] codes,string[] names,bool packet)
         {
-            var structured = displayColumns == null ? new Dictionary<string, object>(StringComparer.Ordinal) : null;
-            var cells = displayColumns == null ? null : new string[displayColumns.Count+2];
+            string time=BeijingTime.Iso(new DateTime(Number(record,"ticks"),DateTimeKind.Utc));
+            var cells=new[]{time,record["source_port"]??"0",record["destination"],record["destination_port"]??"0",
+                packet?record["packet_name"]:String.Join(" / ",codes),
+                packet?record["apid"]??"0":String.Join(" / ",names),
+                packet?record["sequence"]??"0":record["length"]??"0"};
+            if(packet){Array.Resize(ref cells,8);cells[7]=record["status"];}
+            return cells;
+        }
+
+        private static string[] CommandLabels(Dictionary<string,string[]> cache,string json)
+        {
+            if(json==null)return new string[0];
+            string[] labels;
+            if(!cache.TryGetValue(json,out labels))
+                cache.Add(json,labels=HistoryJson.Decode<string[]>(json)??new string[0]);
+            return labels;
+        }
+
+        private static CompactHistoryHit ParameterHit(CompactDatabaseFrame frame, StoredLayout layout, int[] indices,
+            int[] visibleIndices, HistorySelection quality, int outputColumns, int[] positions, bool workbook, CompactCurveFrame reader)
+        {
+            var structured = positions==null ? new Dictionary<string, object>(StringComparer.Ordinal) : null;
+            var cells = positions==null ? null : new string[outputColumns+2];
+            var kinds = workbook ? new string[outputColumns] : null;
             if(frame.Data!=null)
             {
-                bool valueOnly = cells!=null && quality.Values.Length==0;
+                bool valueOnly = cells!=null && !workbook && quality.Values.Length==0;
                 bool matched=false;
-                bool useProjection = valueOnly || visibleIndices.Length<=8 || visibleIndices.Length*4<layout.Fields.Length;
-                CompactCurveFrame reader=null;
-                string[][] stored=null;
-                if(visibleIndices.Length>0)
+                reader.Open(frame.Data);
+                for(int j=0;j<visibleIndices.Length;j++)
                 {
-                    if(useProjection)reader=OpenCompactFrame(frame.Data);
-                    else stored=Decode<string[][]>(frame.Data);
-                }
-                foreach(int i in visibleIndices)
-                {
-                    var item=reader!=null?reader.Read(i,valueOnly):i<stored.Length?stored[i]:null;
-                    if(item==null||!Includes(quality,item[2]))continue;
+                    int i=visibleIndices[j];
+                    string value,kind,state;
+                    if(!reader.Read(i,valueOnly,out value,out kind,out state)||!Includes(quality,state))continue;
                     matched=true;
-                    string reference=layout.Fields[i][0];
-                    if(cells!=null)cells[displayColumns[reference]+2]=item[0];
-                    else structured[reference]=new Dictionary<string,object>
-                        {{"value",item[0]},{"valueKind",item[1]},{"quality",item[2]}};
+                    if(cells!=null)
+                    {
+                        cells[positions[j]+2]=value;
+                        if(kinds!=null)kinds[positions[j]]=kind;
+                    }
+                    else structured[layout.Fields[i][0]]=new Dictionary<string,object>
+                        {{"value",value},{"valueKind",kind},{"quality",state}};
                 }
-                // An off-page column can still make the frame match a quality filter.
-                if(!matched&&quality.Values.Length>0&&visibleIndices.Length<indices.Length)
+                if(!matched&&(quality.Values.Length>0||workbook)&&visibleIndices.Length<indices.Length)
                 {
-                    reader=stored==null?OpenCompactFrame(frame.Data):null;
+                    reader.Rewind();
                     foreach(int i in indices)
                     {
-                        var item=reader!=null?reader.Read(i):i<stored.Length?stored[i]:null;
-                        if(item!=null&&Includes(quality,item[2])){matched=true;break;}
+                        string value,kind,state;
+                        if(reader.Read(i,quality.Values.Length==0,out value,out kind,out state)&&Includes(quality,state)){matched=true;break;}
                     }
                 }
-                if(!matched&&(visibleIndices.Length==indices.Length||quality.Values.Length>0))return null;
+                if(!matched&&(visibleIndices.Length==indices.Length||quality.Values.Length>0||workbook))return null;
             }
             string time=BeijingTime.Iso(new DateTime(frame.Ticks,DateTimeKind.Utc));
-            var hit = new CompactHistoryHit { Id=frame.Id, Ticks=frame.Ticks, Cells=cells };
+            var hit = new CompactHistoryHit { Id=frame.Id, Ticks=frame.Ticks, Cells=cells, Kinds=kinds };
             if(cells!=null){ cells[0]=time; cells[1]=layout.PacketName; }
             else hit.Row=new Dictionary<string,object>
             {
@@ -241,7 +281,7 @@ namespace TelemetryMonitor
             return hit;
         }
 
-        private static IEnumerable<CompactDatabaseFrame> ParameterFrames(HistoryReader database, HistoryQuery query,
+        private static IEnumerable<List<CompactDatabaseFrame>> ParameterBatches(HistoryReader database, HistoryQuery query,
             CompactHistoryCursor cursor, ICollection<long> layouts, int totalLayouts, ICollection<long> visibleLayouts, int batchSize)
         {
             long lower=query.AllTime?0:TimeBound(query.Start),upper=query.AllTime?DateTime.MaxValue.Ticks:TimeBound(query.End);
@@ -263,10 +303,34 @@ namespace TelemetryMonitor
             while(true)
             {
                 var batch=database.QueryFrames(sql,args);
-                foreach(var row in batch)yield return row;
+                if(batch.Count!=0)yield return batch;
                 if(batch.Count<batchSize)yield break;
                 args[1]=SqlNumber(batch[batch.Count-1].Ticks);
                 args[2]=SqlNumber(batch[batch.Count-1].Id);
+            }
+        }
+
+        // libpq is only used on the caller thread. Decode disjoint slices and emit in database order.
+        private static IEnumerable<T[]> ProjectBatches<T>(IEnumerable<List<CompactDatabaseFrame>> batches,
+            Func<CompactCurveFrame,CompactDatabaseFrame,T> project, int framesPerWorker=96)
+        {
+            int limit=Math.Min(3, Math.Max(1,Environment.ProcessorCount/2));
+            var readers=Enumerable.Range(0,limit).Select(i=>new CompactCurveFrame()).ToArray();
+            foreach(var batch in batches)
+            {
+                var projected=new T[batch.Count];
+                int workers=Math.Min(limit,Math.Max(1,batch.Count/framesPerWorker));
+                Action<int> decode=worker=>{
+                    for(int i=batch.Count*worker/workers;i<batch.Count*(worker+1)/workers;i++)
+                        projected[i]=project(readers[worker],batch[i]);
+                };
+                if(workers==1)decode(0);
+                else
+                {
+                    try{System.Threading.Tasks.Parallel.For(0,workers,decode);}
+                    catch(AggregateException e){throw e.Flatten().InnerExceptions[0];}
+                }
+                yield return projected;
             }
         }
 
@@ -279,7 +343,7 @@ namespace TelemetryMonitor
 
         internal IEnumerable<CompactHistoryHit> Scan(string root, HistoryStorageConfiguration settings, HistoryQuery query,
             CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false,
-            Action check = null, bool columnsOnly = false, HistoryColumnWindow window=null,long deadline=0)
+            Action check = null, bool columnsOnly = false, HistoryColumnWindow window=null,long deadline=0, HistoryWideColumn[] workbookColumns=null)
         {
             if (!settings.CanQuery) yield break;
             if(deadline==0&&!unlimited)deadline=HistoryPostgresClient.Deadline(query.Size>500?35:12);
@@ -325,19 +389,31 @@ namespace TelemetryMonitor
                 var quality = query.Selection("quality");
                 if(parameters)
                 {
-                    var display=query.CompactRows?columns.Values.OrderBy(item=>item.code,StringComparer.Ordinal)
-                        .Select((item,i)=>new{item.key,i}).ToDictionary(item=>item.key,item=>item.i,StringComparer.Ordinal):null;
-                    long[] payloadLayouts=quality.Values.Length==0&&visible.Values.Any(indices=>indices.Length==0)
+                    var selected=workbookColumns ?? (query.CompactRows ? columns.Values.OrderBy(item=>item.code,StringComparer.Ordinal).ToArray() : null);
+                    var display=selected==null ? null : selected.Select((item,i)=>new{item.key,i})
+                        .ToDictionary(item=>item.key,item=>item.i,StringComparer.Ordinal);
+                    if(workbookColumns!=null)
+                        visible=mapping.ToDictionary(item=>item.Key,item=>item.Value.Where(i=>display.ContainsKey(layouts[item.Key].Fields[i][0])).ToArray());
+                    var positions=display==null?null:visible.ToDictionary(item=>item.Key,
+                        item=>item.Value.Select(i=>display[layouts[item.Key].Fields[i][0]]).ToArray());
+                    long[] payloadLayouts=workbookColumns==null&&quality.Values.Length==0&&visible.Values.Any(indices=>indices.Length==0)
                         ?visible.Where(item=>item.Value.Length!=0).Select(item=>item.Key).ToArray():null;
-                    int batch=unlimited?512:Math.Min(512,Math.Max(32,query.Size+1));
+                    int batch=unlimited?256:Math.Min(512,Math.Max(1,query.Size+1));
+                    int width=Math.Max(1,selected==null?visible.Values.Max(indices=>indices.Length):selected.Length);
+                    batch=Math.Min(batch,Math.Max(1,131072/width));
+                    int framesPerWorker=Math.Max(8,Math.Min(96,8192/width));
                     int countParameters=0;
-                    foreach(var frame in ParameterFrames(database,query,cursor,mapping.Keys,layouts.Count,payloadLayouts,batch))
+                    var batches=ParameterBatches(database,query,cursor,mapping.Keys,layouts.Count,payloadLayouts,batch);
+                    foreach(var page in ProjectBatches(batches,(reader,frame)=>ParameterHit(frame,layouts[frame.Layout],mapping[frame.Layout],
+                        visible[frame.Layout],quality,selected==null?0:selected.Length,positions==null?null:positions[frame.Layout],workbookColumns!=null,reader),framesPerWorker))
                     {
-                        if(check!=null)check();
-                        var hit=ParameterHit(frame,layouts[frame.Layout],mapping[frame.Layout],visible[frame.Layout],quality,display);
-                        if(hit==null)continue;
-                        yield return hit;
-                        if(!unlimited&&++countParameters>query.Size)yield break;
+                        foreach(var hit in page)
+                        {
+                            if(check!=null)check();
+                            if(hit==null)continue;
+                            yield return hit;
+                            if(!unlimited&&++countParameters>query.Size)yield break;
+                        }
                     }
                     yield break;
                 }
@@ -360,33 +436,35 @@ namespace TelemetryMonitor
                 sql += " ORDER BY ticks,id LIMIT ";
 
                 int count = 0;
-                int batchSize = unlimited ? 256 : Math.Min(256, Math.Max(32, query.Size + 1));
+                int batchSize = unlimited ? 1024 : Math.Min(256, Math.Max(32, query.Size + 1));
                 while (unlimited || count <= query.Size)
                 {
                     if (check != null) check();
                     var records = database.Query(sql + SqlNumber(batchSize), args.ToArray());
+                    var labels=type=="commands"?new Dictionary<string,string[]>(StringComparer.Ordinal):null;
                     foreach (var record in records)
                     {
                         if (check != null) check();
                         args[2] = record["ticks"]; args[3] = record["id"];
-                        Dictionary<string, object> row;
-                        if (type == "packets")
+                        bool isPacket=type=="packets";
+                        string[] codes=null,names=null;
+                        if (isPacket)
                         {
                             if (!Includes(packet, record["packet_key"], record["packet_name"], true)) continue;
-                            row = PacketRow(record);
                         }
                         else
                         {
-                            var codes = HistoryJson.Decode<string[]>(record["codes"]);
-                            var names = HistoryJson.Decode<string[]>(record["names"]);
-                            if (wanted.Values.Length > 0 && !codes.Concat(names).Any(code => Includes(wanted, code, allowContains:true))) continue;
-                            row = CommandRow(record, codes, names);
+                            codes = CommandLabels(labels,record["codes"]);
+                            names = CommandLabels(labels,record["names"]);
+                            if (!wanted.IsList && wanted.Values.Length > 0 && !codes.Concat(names).Any(code => Includes(wanted, code, allowContains:true))) continue;
                         }
-                        yield return new CompactHistoryHit { Id = Number(record, "id"), Ticks = Number(record, "ticks"), Row = row };
+                        if(unlimited)yield return new CompactHistoryHit{Cells=EventCsv(record,codes,names,isPacket)};
+                        else yield return new CompactHistoryHit { Id=Number(record,"id"), Ticks=Number(record,"ticks"),
+                            Row=isPacket?PacketRow(record):CommandRow(record,codes,names) };
                         if (!unlimited && ++count > query.Size) yield break;
                     }
                     if (records.Count < batchSize) yield break;
-                    batchSize = 256;
+                    if (!unlimited) batchSize = 256;
                 }
             }
         }

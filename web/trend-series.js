@@ -21,13 +21,17 @@ class TrendSeries {
 
   summary(pixelColumns){
     const count=this.count,columns=Math.min(count,pixelColumns);
-    const points=[];
-    let low=Infinity,high=-Infinity;
+    const points=[],values=this.values,capacity=values.length;
+    let low=Infinity,high=-Infinity,start=0,slot=this.next-count;
+    if(slot<0)slot+=capacity;
     for(let i=0;i<columns;i++){
-      const start=Math.floor(i*count/columns),end=Math.floor((i+1)*count/columns);
-      let minAt=start,maxAt=start,min=this.at(start),max=min;
+      start=Math.floor(i*count/columns);
+      const end=Math.floor((i+1)*count/columns);
+      let minAt=start,maxAt=start,min=values[slot],max=min;
+      if(++slot===capacity)slot=0;
       for(let j=start+1;j<end;j++){
-        const value=this.at(j);
+        const value=values[slot];
+        if(++slot===capacity)slot=0;
         if(value<min){min=value;minAt=j;}
         if(value>max){max=value;maxAt=j;}
       }
