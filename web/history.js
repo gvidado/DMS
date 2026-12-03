@@ -1,4 +1,22 @@
 'use strict';
+window.HistoryRequests={
+  async json(path,{body,controller=new AbortController(),timeout=15000}={}){
+    let expired=false;
+    const timer=setTimeout(()=>{expired=true;controller.abort();},timeout);
+    try{
+      const options={signal:controller.signal};
+      if(body!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':app.user.csrf},body:JSON.stringify(body)});
+      const response=await fetch('/api/history/'+path,options);
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||'历史查询请求失败');
+      return result;
+    }catch(error){
+      if(expired)throw Error('历史服务响应超时，请缩小时间范围或稍后重试');
+      throw error;
+    }finally{clearTimeout(timer);}
+  }
+};
+
 window.HistoryUI=(()=>{
   const queryView=element('section','view hidden'),configView=element('section','view hidden'),chooser=window.HistoryFilters,curve=window.HistoryCurveUI;
   queryView.id='view-history';configView.id='view-history-config';
@@ -21,6 +39,7 @@ window.HistoryUI=(()=>{
         <div id="history-filters" class="history-filter-grid"></div>
         <div class="rule-toolbar">
           <button id="history-search" class="button primary" type="submit">查询</button>
+          <button id="history-cancel-query" class="button hidden" type="button">取消等待</button>
           <button id="history-reset" class="button" type="button">重置筛选</button>
           <button id="history-options-refresh" class="button" type="button">刷新选项</button>
           <button id="history-export" class="button" type="button">导出参数历史Excel</button>
@@ -28,6 +47,12 @@ window.HistoryUI=(()=>{
         </div>
         <p id="history-query-error" class="form-error" role="alert"></p>
       </form>
+    </div>
+    <div id="history-columns" class="history-column-nav hidden">
+      <span id="history-column-label"></span><div>
+        <button id="history-column-prev" class="button small" type="button">上一组参数</button>
+        <button id="history-column-next" class="button small" type="button">下一组参数</button>
+      </div>
     </div>
     <div id="history-list" class="table-scroll history-table-scroll"><table class="data-table"><thead id="history-table-head"></thead><tbody id="history-table-rows"></tbody></table></div>
     <div id="history-pagination" class="section-pad current-table-pagination"><span id="history-page-label"></span><div>
@@ -79,7 +104,9 @@ window.HistoryUI=(()=>{
   const labels={VALID_NEW:'有效新帧',DUPLICATE:'重复帧',INVALID:'异常',UNVERIFIED:'校验待确认',RAW_VALID:'原包校验通过',
     RAW_INVALID:'原包校验异常',NPCAP_CAPTURE:'监视到发送',PCAP_IMPORT_CAPTURE:'抓包文件',LOCAL_SEND_RESULT:'本系统发令',OBSERVED:'监视到发送'};
 
-  let type='wide',settings=null,page=1,cursor='',next='',previous=[],generation=0,optionsGeneration=0,lastOptions=-1;
+  let type='wide',settings=null,page=1,cursor='',next='',previous=[],generation=0,optionsGeneration=0,optionsError=false;
+  const columnSize=32;
+  let columnOffset=0,columnTotal=0,visibleColumns=0,optionsDue=0,optionsRequest=null,detailRequest=null;
   let loading=false,exporting=false,configBusy=false,statusBusy=false,timeEdited=false,controller=null,utcAt=Date.now(),clockAt=performance.now();
   function updateClock(info){
     const now=Date.parse(info.serverNowUtc||'');if(Number.isFinite(now)){utcAt=now;clockAt=performance.now();}
@@ -89,7 +116,8 @@ window.HistoryUI=(()=>{
   function time(value){return String(value||'—').replace('T',' ').replace(/(?:Z|[+-]\d{2}:\d{2})$/,'');}
   function allTime(){return type!=='curve'&&h('history-all-time').checked;}
   function clearPage(){
-    controller?.abort();controller=null;generation++;loading=false;cursor=next='';page=1;previous=[];
+    controller?.abort();controller=null;generation++;loading=false;cursor=next='';page=1;previous=[];columnOffset=columnTotal=visibleColumns=0;
+    h('history-query-summary').textContent='';h('history-query-error').textContent='';
     h('history-table-head').replaceChildren();h('history-table-rows').replaceChildren();h('history-page-label').textContent='';
   }
   function setInputs(){
@@ -106,6 +134,10 @@ window.HistoryUI=(()=>{
     for(const id of ['history-search','history-export','history-query-summary','history-all-time-field','history-list','history-pagination'])
       h(id).classList.toggle('hidden',isCurve);
     setInputs();curve.setVisible(isCurve);
+    h('history-cancel-query').classList.toggle('hidden',!loading||isCurve);
+    h('history-columns').classList.toggle('hidden',type!=='wide'||columnTotal<=columnSize);
+    h('history-column-prev').disabled=loading||columnOffset===0;
+    h('history-column-next').disabled=loading||columnOffset+visibleColumns>=columnTotal;
     h('history-search').disabled=loading;h('history-prev').disabled=loading||previous.length===0;
     h('history-next').disabled=loading||!next;h('history-export').disabled=exporting;
     h('history-export').textContent=type==='wide'?'导出参数历史Excel':'导出筛选结果CSV';
@@ -119,38 +151,49 @@ window.HistoryUI=(()=>{
     const button=element('button','button',label);button.type='button';button.dataset.type=key;
     button.addEventListener('click',()=>{
       if(type===key)return;clearPage();type=key;controls();
-      if(type==='curve')curve.setParameters(chooser.selectedParameters());else search();
+      if(type==='curve'){curve.setParameters(chooser.selectedParameters());loadOptions();}else search();
     });
     h('history-types').append(button);
   }
   curve.mount(h('history-curve-module'),values,()=>h('history-query-form').reportValidity());
-  chooser.mount(h('history-filters'),()=>{clearPage();controls();if(type==='curve'){curve.invalidate();curve.setParameters(chooser.selectedParameters());}});
+  chooser.mount(h('history-filters'),()=>{clearPage();controls();if(type==='curve'){curve.invalidate();curve.setParameters(chooser.selectedParameters());}},()=>loadOptions());
   resetFilters();
   function values(){
     return {type,allTime:allTime(),start:h('history-start').value,end:h('history-end').value,...chooser.values()};
   }
   async function loadOptions(refresh=false){
-    const expected=++optionsGeneration;
+    if(optionsRequest||!app.user||(!refresh&&performance.now()<optionsDue))return;
+    const expected=++optionsGeneration,request=optionsRequest=new AbortController();
     h('history-options-refresh').disabled=true;
+    chooser.setLoadStatus('正在读取筛选选项…');
     try{
-      const data=await api('history/options'+(refresh?'?refresh=true':''));
+      const data=await HistoryRequests.json('options'+(refresh?'?refresh=true':''),{controller:request,timeout:12000});
       if(expected!==optionsGeneration)return;
-      updateClock(data);chooser.update(data);lastOptions=data.definitionGeneration;
+      optionsDue=performance.now()+2500;
+      chooser.setLoadStatus('');
+      if(optionsError){optionsError=false;h('history-query-error').textContent='';}
+      updateClock(data);chooser.update(data);
       if(type==='curve')curve.setParameters(chooser.selectedParameters());
       if(!timeEdited&&!allTime()){h('history-start').value=inputTime(now()-3600000);h('history-end').value=inputTime(now());}
-    }catch(error){if(expected===optionsGeneration)h('history-query-error').textContent=error.message;}
-    finally{if(expected===optionsGeneration)h('history-options-refresh').disabled=false;}
+    }catch(error){
+      if(expected===optionsGeneration&&error.name!=='AbortError'){
+        optionsDue=performance.now()+15000;optionsError=true;h('history-query-error').textContent=error.message;
+        chooser.setLoadStatus(error.message);
+      }
+    }finally{
+      if(optionsRequest===request){optionsRequest=null;h('history-options-refresh').disabled=false;}
+    }
   }
   async function status(){
     if(statusBusy||!app.user)return;
     statusBusy=true;
     try{
-      const state=await api('history/status');
+      const user=app.user,state=await HistoryRequests.json('status',{timeout:6000});
+      if(app.user!==user)return;
       const message='PostgreSQL · '+(state.enabled?'历史采集已启用':'历史采集未启用')+
         ' · 待写入 '+state.queued+' 条'+(state.pending?' · 配置待生效':'');
       for(const id of ['history-status','history-config-status'])h(id).textContent=message;
       for(const id of ['history-storage-error','history-config-storage-error'])h(id).textContent=state.archiveError||'';
-      if(app.view==='history'&&state.parameterDefinitionsRevision!==lastOptions&&!h('history-options-refresh').disabled)loadOptions();
     }catch(error){h('history-storage-error').textContent=error.message;}
     finally{statusBusy=false;}
   }
@@ -183,29 +226,39 @@ window.HistoryUI=(()=>{
     }
     h('history-table-rows').replaceChildren(append);
     h('history-page-label').textContent='第 '+page+' 页 · 本页 '+result.rows.length+' 条';
+    if(type==='wide'){
+      columnOffset=result.columnOffset||0;columnTotal=result.columnTotal||0;visibleColumns=result.columns?.length||0;
+      h('history-column-label').textContent='参数列 '+(columnOffset+1)+'–'+(columnOffset+visibleColumns)+' / '+columnTotal;
+    }
   }
-  async function search(refreshEnd=false){
+  async function search({refreshEnd=false,targetColumn=columnOffset,targetCursor=cursor,targetPage=page,targetPrevious=previous}={}){
     if(type==='curve'||!app.user||!h('history-query-form').reportValidity())return;
     if(refreshEnd&&!timeEdited&&!allTime())h('history-end').value=inputTime(now());
     controller?.abort();const request=controller=new AbortController(),token=++generation;
     loading=true;controls();h('history-query-error').textContent='';
+    h('history-query-summary').textContent='正在查询…';
     try{
       const started=performance.now();
-      const response=await fetch('/api/history/query',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':app.user.csrf},
-        body:JSON.stringify({...values(),cursor,size:100}),signal:request.signal});
-      const result=await response.json();
-      if(token!==generation)return;if(!response.ok)throw Error(result.error||'查询失败');
+      const result=await HistoryRequests.json('query',{controller:request,body:{...values(),cursor:targetCursor,
+        size:100,columnSize:type==='wide'?columnSize:0,columnOffset:targetColumn}});
+      if(token!==generation)return;
+      cursor=targetCursor;page=targetPage;previous=targetPrevious;
       updateClock(result);next=result.cursor||'';render(result);
       h('history-query-summary').textContent='时间从早到晚 · '+Math.round(performance.now()-started)+' ms';
-    }catch(error){if(token===generation&&error.name!=='AbortError')h('history-query-error').textContent=error.message;}
-    finally{if(token===generation){loading=false;controller=null;controls();}}
+    }catch(error){
+      if(token===generation){
+        if(error.name==='AbortError')h('history-query-summary').textContent='已取消等待';
+        else{h('history-query-summary').textContent='';h('history-query-error').textContent=error.message;}
+      }
+    }finally{if(token===generation){loading=false;controller=null;controls();}}
   }
   async function showDetail(id){
+    detailRequest?.abort();const request=detailRequest=new AbortController();
     detail.showModal();const token=generation;
     for(const key of ['time','error'])h('history-detail-'+key).textContent='';
     for(const key of ['spp','udp','record'])h('history-detail-'+key+'-field').classList.add('hidden');
     try{
-      const result=await api('history/detail?id='+encodeURIComponent(id));
+      const result=await HistoryRequests.json('detail?id='+encodeURIComponent(id),{controller:request,timeout:10000});
       if(token!==generation||!detail.open)return;
       h('history-detail-time').textContent=time(result.time)+' · '+(result.eventTimeSource||'服务器记录时间');
       h('history-detail-spp').value=result.sppHex||'';h('history-detail-udp').value=result.udpHex||'';
@@ -213,13 +266,14 @@ window.HistoryUI=(()=>{
       h('history-detail-spp-field').classList.toggle('hidden',!result.sppHex);
       h('history-detail-udp-field').classList.toggle('hidden',!result.udpHex);
       h('history-detail-record-field').classList.toggle('hidden',!result.recordJson);
-    }catch(error){h('history-detail-error').textContent=error.message;}
+    }catch(error){if(detailRequest===request&&error.name!=='AbortError')h('history-detail-error').textContent=error.message;}
+    finally{if(detailRequest===request)detailRequest=null;}
   }
   async function exportRows(){
     if(exporting||!h('history-query-form').reportValidity())return;
     exporting=true;controls();
     try{
-      const result=await api('history/export-ticket',values());
+      const result=await HistoryRequests.json('export-ticket',{body:values()});
       if(!/^\/api\/history\/export\.(?:csv|xlsx)\?/.test(result.url))throw Error('导出地址无效');
       const link=element('a');link.href=result.url;link.download=type==='wide'?'parameter-history.xlsx':'history-'+type+'.csv';
       document.body.append(link);link.click();link.remove();
@@ -229,7 +283,7 @@ window.HistoryUI=(()=>{
   async function loadConfig(){
     if(!app.user?.admin){h('history-config-access').textContent='存储配置由管理员管理。';controls();return;}
     try{
-      settings=await api('history/config');
+      settings=await HistoryRequests.json('config');
       h('history-flush').value=settings.FlushMilliseconds;h('history-archive-enabled').checked=settings.ArchiveEnabled;
       h('history-db-host').value=settings.Host;h('history-db-port').value=settings.Port;
       h('history-db-name').value=settings.Database;h('history-db-user').value=settings.Username;
@@ -245,7 +299,7 @@ window.HistoryUI=(()=>{
         Host:h('history-db-host').value.trim(),Port:Number(h('history-db-port').value),
         Database:h('history-db-name').value.trim(),Username:h('history-db-user').value.trim()};
       const password=h('history-db-password').value;
-      const result=await api('history/config',{revision:settings.Revision,configuration,...(password?{password}:{})});
+      const result=await HistoryRequests.json('config',{body:{revision:settings.Revision,configuration,...(password?{password}:{})}});
       await loadConfig();await status();toast(result.pending?'历史存储设置待生效':'历史存储设置已保存');
     }catch(error){h('history-config-error').textContent=error.message;}
     finally{configBusy=false;controls();}
@@ -253,30 +307,34 @@ window.HistoryUI=(()=>{
   h('history-test-connection').addEventListener('click',async()=>{
     h('history-config-error').textContent='';
     try{
-      const result=await api('history/test',{});
+      const result=await HistoryRequests.json('test',{body:{}});
       if(result.server.schema_ready!=='t'&&result.server.can_create!=='t')
         throw Error('连接正常，当前账号缺少创建历史表所需的权限');
       toast(result.server.schema_ready==='t'?'数据库连接正常，精简历史表已就绪':'数据库连接正常，首批历史数据写入时创建精简表');
     }catch(error){h('history-config-error').textContent=error.message;}
   });
   h('history-config-reload').addEventListener('click',loadConfig);
-  h('history-query-form').addEventListener('submit',event=>{event.preventDefault();if(type==='curve')curve.submit();else{clearPage();search(true);}});
-  h('history-options-refresh').addEventListener('click',()=>loadOptions(true));
+  h('history-query-form').addEventListener('submit',event=>{event.preventDefault();if(type==='curve')curve.submit();else{clearPage();search({refreshEnd:true});}});
+  h('history-options-refresh').addEventListener('click',()=>{loadOptions(true);status();});
   h('history-reset').addEventListener('click',()=>{resetFilters();controls();search();});
   h('history-all-time').addEventListener('change',()=>{setInputs();clearPage();controls();});
   for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();if(type==='curve')curve.invalidate();});
-  h('history-prev').addEventListener('click',()=>{cursor=previous.pop()||'';page--;search();});
-  h('history-next').addEventListener('click',()=>{previous.push(cursor);cursor=next;page++;search();});
+  h('history-prev').addEventListener('click',()=>search({targetCursor:previous[previous.length-1]||'',targetPage:page-1,targetPrevious:previous.slice(0,-1)}));
+  h('history-next').addEventListener('click',()=>search({targetCursor:next,targetPage:page+1,targetPrevious:[...previous,cursor]}));
+  h('history-column-prev').addEventListener('click',()=>search({targetColumn:Math.max(0,columnOffset-columnSize)}));
+  h('history-column-next').addEventListener('click',()=>search({targetColumn:columnOffset+columnSize}));
+  h('history-cancel-query').addEventListener('click',()=>controller?.abort());
   h('history-export').addEventListener('click',exportRows);
   h('history-detail-close').addEventListener('click',()=>detail.close());
+  detail.addEventListener('close',()=>detailRequest?.abort());
   async function load(){
     if(app.view==='history-config'){await Promise.allSettled([status(),loadConfig()]);return;}
-    await Promise.allSettled([status(),loadOptions()]);controls();
+    controls();await status();
   }
   function reset(){
-    optionsGeneration++;settings=null;h('history-db-password').value='';
-    chooser.update({});curve.reset();detail.close();resetFilters();controls();
+    optionsGeneration++;optionsDue=0;optionsRequest?.abort();optionsRequest=null;h('history-options-refresh').disabled=false;settings=null;h('history-db-password').value='';
+    chooser.update({});chooser.setLoadStatus('');curve.reset();detail.close();resetFilters();controls();
   }
-  setInterval(()=>{if(app.user&&['history','history-config'].includes(app.view))status();},2500);
+  setInterval(()=>{if(app.user&&app.view==='history-config'&&!document.hidden)status();},5000);
   controls();return{load,reset};
 })();

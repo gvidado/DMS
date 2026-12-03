@@ -178,6 +178,7 @@ function renderState() {
   else { banner.className = 'banner info-banner'; banner.textContent = '当前未接收。启动监听前请配置设备实际UDP端口；再次启动会重置本次当前值与统计。'; }
   $('listen-button').textContent = active ? '停止接收' : '开始监听'; $('listen-button').className = 'button ' + (active ? 'danger' : 'primary');
   $('demo-button').disabled = app.busy; $('settings-save').disabled = app.busy;
+  if(app.view==='history'||app.view==='history-config')return;
   window.DecoderUI?.setRunning(active);
   window.RuntimeUI?.render(s);
   window.RawSppUI?.render(s);

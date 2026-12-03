@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -26,6 +27,10 @@ namespace TelemetryMonitor
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQsendQuery(IntPtr conn,IntPtr query);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQsendQueryParams(IntPtr conn,IntPtr query,int count,IntPtr types,IntPtr[] values,int[] lengths,int[] formats,int resultFormat);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQgetResult(IntPtr conn);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQsetnonblocking(IntPtr conn,int value);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQflush(IntPtr conn);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQconsumeInput(IntPtr conn);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQisBusy(IntPtr conn);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQresultStatus(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQntuples(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQnfields(IntPtr result);
@@ -33,6 +38,7 @@ namespace TelemetryMonitor
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQgetvalue(IntPtr result,int row,int column);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQgetlength(IntPtr result,int row,int column);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern int PQgetisnull(IntPtr result,int row,int column);
+        [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQresultErrorField(IntPtr result,int field);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQresultErrorMessage(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern void PQclear(IntPtr result);
         [DllImport("libpq.dll",CallingConvention=CallingConvention.Cdecl)]private static extern IntPtr PQcancelCreate(IntPtr conn);
@@ -66,7 +72,17 @@ namespace TelemetryMonitor
         internal List<Dictionary<string,string>> Query(string sql,params string[] arguments)
         { return Execute(sql,arguments); }
 
-        internal List<Dictionary<string,string>> Execute(string sql,object[] arguments)
+        internal static long Deadline(int seconds){return Stopwatch.GetTimestamp()+seconds*Stopwatch.Frequency;}
+        private static void CheckDeadline(long deadline)
+        {
+            if(Stopwatch.GetTimestamp()>=deadline)
+                throw new InvalidOperationException("历史数据库读取超时，请缩小查询时间范围或稍后重试");
+        }
+
+        internal List<Dictionary<string,string>> QueryRead(string sql,long deadline,params string[] arguments)
+        {return Execute(sql,arguments,deadline);}
+
+        internal List<Dictionary<string,string>> Execute(string sql,object[] arguments,long deadline=0)
         {
             var values=new IntPtr[arguments.Length];IntPtr query=Utf8(sql),result=IntPtr.Zero;
             try
@@ -81,7 +97,15 @@ namespace TelemetryMonitor
                     values[i]=Marshal.AllocHGlobal(Math.Max(1,bytes.Length));
                     Marshal.Copy(bytes,0,values[i],bytes.Length);
                 }
-                if(cancellation!=IntPtr.Zero)
+                if(deadline!=0)
+                {
+                    CheckDeadline(deadline);
+                    if(PQsetnonblocking(connection,1)!=0||
+                        (arguments.Length==0?PQsendQuery(connection,query):PQsendQueryParams(connection,query,arguments.Length,IntPtr.Zero,values,lengths,formats,0))!=1)
+                        throw new InvalidOperationException("历史数据库读取失败："+Read(PQerrorMessage(connection)).Trim());
+                    result=ReadAvailableResult(deadline);
+                }
+                else if(cancellation!=IntPtr.Zero)
                 {
                     // Publish the command before cancellation can be sent. Waiting for its result
                     // happens outside this lock, so shutdown can cancel a blocked maintenance SQL.
@@ -94,11 +118,53 @@ namespace TelemetryMonitor
                     result=PQgetResult(connection);
                 }
                 else result=arguments.Length==0?PQexec(connection,query):PQexecParams(connection,query,arguments.Length,IntPtr.Zero,values,lengths,formats,0);
-                int status=result==IntPtr.Zero?-1:PQresultStatus(result);if(status!=1&&status!=2)throw new InvalidOperationException("数据库操作失败："+(result==IntPtr.Zero?Read(PQerrorMessage(connection)):Read(PQresultErrorMessage(result))).Trim());
+                int status=result==IntPtr.Zero?-1:PQresultStatus(result);
+                if(status!=1&&status!=2)
+                {
+                    if(deadline!=0&&result!=IntPtr.Zero)
+                    {
+                        string code=Read(PQresultErrorField(result,'C'));
+                        if(code=="55P03")throw new InvalidOperationException("历史数据库正被其他操作占用，请稍后重试");
+                        if(code=="57014")throw new InvalidOperationException("历史数据库读取超时，请缩小查询时间范围或稍后重试");
+                    }
+                    throw new InvalidOperationException("数据库操作失败："+(result==IntPtr.Zero?Read(PQerrorMessage(connection)):Read(PQresultErrorMessage(result))).Trim());
+                }
                 var rows=new List<Dictionary<string,string>>();int columns=PQnfields(result);var names=new string[columns];for(int c=0;c<columns;c++)names[c]=Read(PQfname(result,c));
-                for(int r=0;r<PQntuples(result);r++){var row=new Dictionary<string,string>();for(int c=0;c<columns;c++)row[names[c]]=PQgetisnull(result,r,c)!=0?null:ReadValue(result,r,c);rows.Add(row);}return rows;
+                int count=PQntuples(result);
+                for(int r=0;r<count;r++)
+                {
+                    if(deadline!=0&&(r&31)==0)CheckDeadline(deadline);
+                    var row=new Dictionary<string,string>();
+                    for(int c=0;c<columns;c++)row[names[c]]=PQgetisnull(result,r,c)!=0?null:ReadValue(result,r,c);
+                    rows.Add(row);
+                }
+                return rows;
             }
             finally{if(result!=IntPtr.Zero){PQclear(result);if(cancellation!=IntPtr.Zero){IntPtr rest;while((rest=PQgetResult(connection))!=IntPtr.Zero)PQclear(rest);}}Marshal.FreeHGlobal(query);foreach(var p in values)if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
+        }
+        private IntPtr ReadAvailableResult(long deadline)
+        {
+            IntPtr result=IntPtr.Zero;
+            try
+            {
+                while(true)
+                {
+                    CheckDeadline(deadline);
+                    int remaining=PQflush(connection);
+                    if(remaining<0||PQconsumeInput(connection)!=1)
+                        throw new InvalidOperationException("历史数据库连接中断："+Read(PQerrorMessage(connection)).Trim());
+                    if(remaining==0&&PQisBusy(connection)==0)
+                    {
+                        IntPtr next=PQgetResult(connection);
+                        if(next==IntPtr.Zero)return result;
+                        if(result!=IntPtr.Zero)PQclear(result);
+                        result=next;
+                        continue;
+                    }
+                    System.Threading.Thread.Sleep(2);
+                }
+            }
+            catch{if(result!=IntPtr.Zero)PQclear(result);throw;}
         }
         private static string ReadValue(IntPtr result,int row,int column)
         {

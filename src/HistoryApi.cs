@@ -33,7 +33,9 @@ namespace TelemetryMonitor
         {return error is IOException || error is UnauthorizedAccessException || error is ArgumentException || error is InvalidOperationException;}
         private HistoryQuery ReadHistoryQuery(HttpListenerRequest request)
         {
-            int size;Int32.TryParse(Query(request,"size"),out size);return new HistoryQuery{Type=String.IsNullOrEmpty(Query(request,"type"))?"wide":Query(request,"type"),Legacy=HistoryTrue(Query(request,"legacy")),AllTime=HistoryTrue(Query(request,"allTime")),Start=Query(request,"start"),End=Query(request,"end"),Experiment=Query(request,"experiment"),Source=Query(request,"source"),Destination=Query(request,"destination"),Direction=Query(request,"direction"),Namespace=Query(request,"namespace"),Parameter=Query(request,"parameter"),Packet=Query(request,"packet"),Command=Query(request,"command"),Status=Query(request,"status"),Session=Query(request,"session"),TimeBasis=Query(request,"timeBasis"),Quality=Query(request,"quality"),Cursor=Query(request,"cursor"),Size=size>0?size:100};
+            int size,offset,columns;Int32.TryParse(Query(request,"size"),out size);
+            Int32.TryParse(Query(request,"columnOffset"),out offset);Int32.TryParse(Query(request,"columnSize"),out columns);
+            return new HistoryQuery{Type=String.IsNullOrEmpty(Query(request,"type"))?"wide":Query(request,"type"),Legacy=HistoryTrue(Query(request,"legacy")),AllTime=HistoryTrue(Query(request,"allTime")),Start=Query(request,"start"),End=Query(request,"end"),Experiment=Query(request,"experiment"),Source=Query(request,"source"),Destination=Query(request,"destination"),Direction=Query(request,"direction"),Namespace=Query(request,"namespace"),Parameter=Query(request,"parameter"),Packet=Query(request,"packet"),Command=Query(request,"command"),Status=Query(request,"status"),Session=Query(request,"session"),TimeBasis=Query(request,"timeBasis"),Quality=Query(request,"quality"),Cursor=Query(request,"cursor"),Size=size>0?size:100,ColumnOffset=offset,ColumnSize=columns};
         }
         private static bool HistoryTrue(string value){return String.Equals(value,"true",StringComparison.OrdinalIgnoreCase)||value=="1";}
         private static string HistoryQueryValue(Dictionary<string,object> body,string key)
@@ -42,8 +44,9 @@ namespace TelemetryMonitor
         {return ReadHistoryBody(Body(request,4*1024*1024));}
         private HistoryQuery ReadHistoryBody(Dictionary<string,object> body)
         {
-            int size;Int32.TryParse(HistoryQueryValue(body,"size"),out size);
-            return new HistoryQuery{Type=HistoryQueryValue(body,"type")==""?"wide":HistoryQueryValue(body,"type"),Legacy=HistoryTrue(HistoryQueryValue(body,"legacy")),AllTime=HistoryTrue(HistoryQueryValue(body,"allTime")),Start=HistoryQueryValue(body,"start"),End=HistoryQueryValue(body,"end"),Experiment=HistoryQueryValue(body,"experiment"),Source=HistoryQueryValue(body,"source"),Destination=HistoryQueryValue(body,"destination"),Direction=HistoryQueryValue(body,"direction"),Namespace=HistoryQueryValue(body,"namespace"),Parameter=HistoryQueryValue(body,"parameter"),Packet=HistoryQueryValue(body,"packet"),Command=HistoryQueryValue(body,"command"),Status=HistoryQueryValue(body,"status"),Session=HistoryQueryValue(body,"session"),TimeBasis=HistoryQueryValue(body,"timeBasis"),Quality=HistoryQueryValue(body,"quality"),Cursor=HistoryQueryValue(body,"cursor"),Size=size>0?size:100};
+            int size,offset,columns;Int32.TryParse(HistoryQueryValue(body,"size"),out size);
+            Int32.TryParse(HistoryQueryValue(body,"columnOffset"),out offset);Int32.TryParse(HistoryQueryValue(body,"columnSize"),out columns);
+            return new HistoryQuery{Type=HistoryQueryValue(body,"type")==""?"wide":HistoryQueryValue(body,"type"),Legacy=HistoryTrue(HistoryQueryValue(body,"legacy")),AllTime=HistoryTrue(HistoryQueryValue(body,"allTime")),Start=HistoryQueryValue(body,"start"),End=HistoryQueryValue(body,"end"),Experiment=HistoryQueryValue(body,"experiment"),Source=HistoryQueryValue(body,"source"),Destination=HistoryQueryValue(body,"destination"),Direction=HistoryQueryValue(body,"direction"),Namespace=HistoryQueryValue(body,"namespace"),Parameter=HistoryQueryValue(body,"parameter"),Packet=HistoryQueryValue(body,"packet"),Command=HistoryQueryValue(body,"command"),Status=HistoryQueryValue(body,"status"),Session=HistoryQueryValue(body,"session"),TimeBasis=HistoryQueryValue(body,"timeBasis"),Quality=HistoryQueryValue(body,"quality"),Cursor=HistoryQueryValue(body,"cursor"),Size=size>0?size:100,ColumnOffset=offset,ColumnSize=columns};
         }
         private object PrepareHistoryExport(HttpListenerRequest request,Session session)
         {
@@ -86,16 +89,30 @@ namespace TelemetryMonitor
             if(path=="/api/history/parameters"&&method=="GET"){Json(ctx.Response,historyStorage.QueryParameters(Query(ctx.Request,"q"),Query(ctx.Request,"namespace"),200),200);return true;}
             if(path=="/api/history/export.csv"&&method=="GET")
             {
-                var query=ResolveHistoryExport(ctx.Request,session);query.Validate();ctx.Response.ContentType="text/csv; charset=utf-8";ctx.Response.SendChunked=true;ctx.Response.Headers["Content-Disposition"]="attachment; filename=history-"+query.Type+".csv";
-                try{using(var writer=new StreamWriter(ctx.Response.OutputStream,new UTF8Encoding(true),65536,true))historyStorage.ExportSelectedCsv(query,writer);}catch{ctx.Response.Abort();throw;}return true;
+                var query=ResolveHistoryExport(ctx.Request,session);query.Validate();
+                if(!historyStorage.TryStartHistoryExport())throw new InvalidOperationException("正在导出另一份历史记录，请稍后重试");
+                try
+                {
+                    ctx.Response.ContentType="text/csv; charset=utf-8";ctx.Response.SendChunked=true;
+                    ctx.Response.Headers["Content-Disposition"]="attachment; filename=history-"+query.Type+".csv";
+                    using(var writer=new StreamWriter(ctx.Response.OutputStream,new UTF8Encoding(true),65536,true))historyStorage.ExportSelectedCsv(query,writer);
+                }
+                catch{ctx.Response.Abort();throw;}
+                finally{historyStorage.EndHistoryExport();}
+                return true;
             }
             if(path=="/api/history/export.xlsx"&&method=="GET")
             {
                 var query=ResolveHistoryExport(ctx.Request,session,"xlsx");query.Type="wide";query.Validate();
-                ctx.Response.ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";ctx.Response.SendChunked=true;
-                ctx.Response.Headers["Content-Disposition"]="attachment; filename=parameter-history.xlsx";
-                try{historyStorage.ExportSelectedWorkbook(query,ctx.Response.OutputStream);}
+                if(!historyStorage.TryStartHistoryExport())throw new InvalidOperationException("正在导出另一份历史记录，请稍后重试");
+                try
+                {
+                    ctx.Response.ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";ctx.Response.SendChunked=true;
+                    ctx.Response.Headers["Content-Disposition"]="attachment; filename=parameter-history.xlsx";
+                    historyStorage.ExportSelectedWorkbook(query,ctx.Response.OutputStream);
+                }
                 catch(Exception error){Console.Error.WriteLine("History Excel export: "+error);ctx.Response.Abort();throw;}
+                finally{historyStorage.EndHistoryExport();}
                 return true;
             }
             if(path=="/api/history/config")

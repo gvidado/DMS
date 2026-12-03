@@ -44,6 +44,11 @@ namespace TelemetryMonitor
         public string value, label, name, code, @namespace, unit, packetId, packetName;
     }
 
+    internal sealed class HistoryColumnWindow
+    {
+        internal int Offset,Size,Total;
+    }
+
     internal sealed partial class CompactHistoryStore
     {
         private static byte[] Pack(byte[] plain)
@@ -107,7 +112,7 @@ namespace TelemetryMonitor
             if(selection.Values.Length==0)return true;
             if(allowContains&&!selection.IsList)
                 return (value+" "+name).IndexOf(selection.Values[0],StringComparison.OrdinalIgnoreCase)>=0;
-            return selection.Values.Contains(value);
+            return selection.Contains(value);
         }
         private static string Stream(string reference)
         {int separator=reference.IndexOf('.');return separator<0?"":reference.Substring(0,separator);}
@@ -179,17 +184,22 @@ namespace TelemetryMonitor
             return row;
         }
 
-        private static Dictionary<string, object> ParameterRow(Dictionary<string, string> record, StoredLayout layout, int[] indices, HistorySelection quality)
+        private static Dictionary<string, object> ParameterRow(Dictionary<string, string> record, StoredLayout layout, int[] indices,
+            int[] visibleIndices,HistorySelection quality)
         {
-            var stored = Decode<string[][]>(Convert.FromBase64String(record["data"]));
             var values = new Dictionary<string, object>(StringComparer.Ordinal);
-            foreach (int i in indices)
+            var stored=record["data"]==null?null:Decode<string[][]>(Convert.FromBase64String(record["data"]));
+            if(stored!=null)
             {
-                if (i >= stored.Length || !Includes(quality, stored[i][2])) continue;
-                values[layout.Fields[i][0]] = new Dictionary<string, object>
-                    { {"value", stored[i][0]}, {"valueKind", stored[i][1]}, {"quality", stored[i][2]} };
+                foreach (int i in visibleIndices)
+                {
+                    if(i>=stored.Length||!Includes(quality,stored[i][2]))continue;
+                    values[layout.Fields[i][0]]=new Dictionary<string,object>
+                        {{"value",stored[i][0]},{"valueKind",stored[i][1]},{"quality",stored[i][2]}};
+                }
+                if(values.Count==0&&(visibleIndices==indices||
+                    (quality.Values.Length>0&&!indices.Any(i=>i<stored.Length&&Includes(quality,stored[i][2])))))return null;
             }
-            if (values.Count == 0) return null;
             var row = Row("wide", record);
             row["values"] = values;
             row["packetId"] = layout.PacketId;
@@ -205,10 +215,12 @@ namespace TelemetryMonitor
         }
 
         internal IEnumerable<CompactHistoryHit> Scan(string root, HistoryStorageConfiguration settings, HistoryQuery query,
-            CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false, Action check = null, bool columnsOnly = false)
+            CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false,
+            Action check = null, bool columnsOnly = false, HistoryColumnWindow window=null,long deadline=0)
         {
             if (!settings.CanQuery) yield break;
-            using (var database = OpenReader(root, settings))
+            if(deadline==0&&!unlimited)deadline=HistoryPostgresClient.Deadline(12);
+            using (var database = OpenReader(root, settings,deadline))
             {
                 if (!database.HasTables()) yield break;
                 database.BeginSnapshot();
@@ -216,6 +228,7 @@ namespace TelemetryMonitor
                 bool parameters = type == "wide";
                 var layouts = parameters ? ReadLayouts(database) : null;
                 var mapping = new Dictionary<long, int[]>();
+                var visible = mapping;
                 var packet = query.Selection("packet");
                 if (parameters)
                 {
@@ -234,6 +247,15 @@ namespace TelemetryMonitor
                         }
                     }
                     if (mapping.Count == 0) yield break;
+                    if(window!=null)
+                    {
+                        window.Total=columns.Count;
+                        window.Offset=Math.Min(Math.Max(0,window.Offset),Math.Max(0,(columns.Count-1)/window.Size)*window.Size);
+                        var kept=columns.Values.OrderBy(field=>field.code,StringComparer.Ordinal).Skip(window.Offset).Take(window.Size).ToArray();
+                        var keys=new HashSet<string>(kept.Select(field=>field.key),StringComparer.Ordinal);
+                        columns.Clear();foreach(var field in kept)columns.Add(field.key,field);
+                        visible=mapping.ToDictionary(item=>item.Key,item=>item.Value.Where(i=>keys.Contains(layouts[item.Key].Fields[i][0])).ToArray());
+                    }
                 }
 
                 if (columnsOnly) yield break;
@@ -241,11 +263,30 @@ namespace TelemetryMonitor
                 long upper = query.AllTime ? DateTime.MaxValue.Ticks : TimeBound(query.End);
                 var args = new List<string> { SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(upper),
                     SqlNumber(Math.Max(lower, cursor.Ticks)), SqlNumber(lower > cursor.Ticks ? 0 : cursor.Id) };
-                string sql = "SELECT " + Fields(type) + (parameters ? ",pg_catalog.encode(data,'base64') AS data" : "") + " FROM " + Schema + Table(type) +
+                var quality = query.Selection("quality");
+                string dataColumn="";
+                if(parameters)
+                {
+                    string data="pg_catalog.encode(data,'base64')";
+                    if(window!=null&&quality.Values.Length==0&&visible.Values.Any(indices=>indices.Length==0))
+                    {
+                        args.Add("{"+String.Join(",",visible.Where(item=>item.Value.Length>0).Select(item=>SqlNumber(item.Key)))+"}");
+                        data="CASE WHEN layout=ANY($"+SqlNumber(args.Count)+"::bigint[]) THEN "+data+" END";
+                    }
+                    dataColumn=","+data+" AS data";
+                }
+                string sql = "SELECT " + Fields(type) + dataColumn + " FROM " + Schema + Table(type) +
                     " WHERE ticks BETWEEN $1 AND $2 AND (ticks,id) > ($3,$4)";
                 if (!parameters) sql += MatchList(args, query.Selection("destination"), "destination");
                 if (type == "packets") sql += MatchList(args, query.Selection("status"), "status");
                 if (type == "packets" && packet.IsList) sql += MatchList(args, packet, "packet_key");
+                var wanted = query.Selection("command");
+                if(type=="commands"&&wanted.IsList&&wanted.Values.Length>0)
+                {
+                    args.Add(wanted.Json);
+                    string codes="ARRAY(SELECT pg_catalog.jsonb_array_elements_text($"+SqlNumber(args.Count)+"::jsonb))";
+                    sql+=" AND (COALESCE(codes,'[]')::jsonb ?| "+codes+" OR COALESCE(names,'[]')::jsonb ?| "+codes+")";
+                }
                 if (parameters && mapping.Count < layouts.Count)
                 {
                     args.Add("{" + String.Join(",", mapping.Keys.Select(SqlNumber)) + "}");
@@ -253,8 +294,6 @@ namespace TelemetryMonitor
                 }
                 sql += " ORDER BY ticks,id LIMIT ";
 
-                var quality = query.Selection("quality");
-                var wanted = query.Selection("command");
                 int count = 0;
                 int batchSize = unlimited ? 256 : Math.Min(256, Math.Max(32, query.Size + 1));
                 while (unlimited || count <= query.Size)
@@ -270,7 +309,7 @@ namespace TelemetryMonitor
                         {
                             long layout = Number(record, "layout"); int[] indices;
                             if (!mapping.TryGetValue(layout, out indices)) continue;
-                            row = ParameterRow(record, layouts[layout], indices, quality);
+                            row = ParameterRow(record, layouts[layout], indices,visible[layout],quality);
                             if (row == null) continue;
                         }
                         else if (type == "packets")
@@ -303,7 +342,7 @@ namespace TelemetryMonitor
                 throw new ArgumentException("历史记录编号无效，请重新查询");
             if (!settings.CanQuery) throw new InvalidOperationException("历史数据库未配置");
             string type = parts[0]; bool packet = type == "packets";
-            using (var database = OpenReader(root, settings))
+            using (var database = OpenReader(root, settings,HistoryPostgresClient.Deadline(8)))
             {
                 if (!database.HasTables()) throw new ArgumentException("历史记录不存在");
                 var records = database.Query("SELECT " + Fields(type) + (packet ? ",pg_catalog.encode(data,'base64') AS data" : "") + " FROM " + Schema + Table(type) +
@@ -319,7 +358,7 @@ namespace TelemetryMonitor
         internal void Choices(string root, HistoryStorageConfiguration settings, Dictionary<string, Dictionary<string, CompactHistoryChoice>> options)
         {
             if (!settings.CanQuery) return;
-            using (var database = OpenReader(root, settings))
+            using (var database = OpenReader(root, settings,HistoryPostgresClient.Deadline(10)))
             {
                 if (!database.HasTables()) return;
                 foreach (var row in database.Query("SELECT kind,value,label FROM " + Schema + "choices WHERE kind<>'sources'"))

@@ -12,12 +12,14 @@ window.HistoryFilters=(()=>{
     {key:'parameterPacket',id:'history-filter-packet-limit',title:'SPP 包',category:'parameterPackets'}
   ];
   const selected=new Map([...specs,...dimensions].map(item=>[item.key,new Set()]));
-  let catalog={},type='wide',onChange=()=>{},active=null,draft=new Map(),page=1,searchTimer;
-  const pageSize=160,$f=id=>document.getElementById(id);
+  let catalog={},type='wide',onChange=()=>{},onOpen=()=>{},active=null,draft=new Map(),page=1,searchTimer;
+  let parameterChoicesKey='',parameterCache=null;
+  const pageSize=160,chipLimit=12,$f=id=>document.getElementById(id);
   const dialog=element('dialog','parameter-dialog history-filter-dialog');dialog.id='history-filter-dialog';
   dialog.innerHTML=`<div class="dialog-heading"><h2 id="history-filter-title">选择查询条件</h2><button id="history-filter-close" type="button" class="icon-button" aria-label="关闭查询条件选择">×</button></div>
     <div class="selector-toolbar"><div class="search-field"><span>⌕</span><input id="history-filter-search" type="search" aria-label="搜索候选项" placeholder="搜索名称或代号" autocomplete="off"></div>
     <div class="selector-actions"><button id="history-filter-select-visible" type="button" class="text-button">勾选筛选结果</button><button id="history-filter-clear" type="button" class="text-button">清空</button></div></div>
+    <p id="history-filter-load-status" class="history-filter-load-status" role="status" hidden></p>
     <div id="history-filter-dimensions" class="history-filter-dimensions"></div>
     <div id="history-filter-options" class="catalog-options"></div>
     <div class="history-choice-pagination"><span id="history-filter-page-note"></span><button id="history-filter-prev" type="button" class="button small">上一页</button><button id="history-filter-next" type="button" class="button small">下一页</button></div>
@@ -32,6 +34,8 @@ window.HistoryFilters=(()=>{
     return key==='command'||key==='destination';
   }
   function parameterChoices(streams,packets){
+    const key=JSON.stringify([[...streams].sort(),[...packets].sort()]);
+    if(parameterCache&&key===parameterChoicesKey)return parameterCache;
     const unique=new Map();
     for(const item of catalog.parameterLocations||catalog.parameters||[]){
       if(streams.size&&!streams.has(item.namespace))continue;
@@ -40,7 +44,9 @@ window.HistoryFilters=(()=>{
       if(!option)unique.set(item.value,option={...item,packetNames:new Set()});
       if(item.packetName)option.packetNames.add(item.packetName);
     }
-    return [...unique.values()].map(item=>({...item,packetName:[...item.packetNames].join('、')}));
+    parameterChoicesKey=key;
+    parameterCache=[...unique.values()].map(item=>({...item,packetName:[...item.packetNames].join('、')}));
+    return parameterCache;
   }
   function selectedParameters(){
     const parameters=selected.get('parameter');
@@ -56,22 +62,25 @@ window.HistoryFilters=(()=>{
     const count=groups.reduce((total,item)=>total+selected.get(item.key).size,0);
     box.querySelector('.history-filter-count').textContent=count?'已选 '+count+' 项':'全部';
     const fragment=document.createDocumentFragment();
+    let rendered=0;
     for(const group of groups){
       const values=selected.get(group.key);
-      if(!values.size)continue;
+      if(!values.size||rendered>=chipLimit)continue;
       const items=new Map(choices(group).map(item=>[item.value,item]));
       for(const value of values){
+        if(rendered>=chipLimit)break;rendered++;
         const title=(group===spec?'':group.title+' · ')+label(items.get(value)||{value});
         const chip=element('span','history-filter-chip');chip.title=title;chip.append(element('span','',title));
         const remove=element('button','','×');remove.type='button';remove.disabled=!enabled;remove.setAttribute('aria-label','移除'+title);
         remove.addEventListener('click',()=>{values.delete(value);render(spec);onChange();});chip.append(remove);fragment.append(chip);
       }
     }
+    if(count>rendered)fragment.append(element('span','muted small-text','另有 '+(count-rendered)+' 项'));
     if(!count)fragment.append(element('span','muted small-text',spec.key==='parameter'?'按数据流、SPP 包或参数筛选':'未限定，查询全部'));
     box.querySelector('.history-filter-selected').replaceChildren(fragment);
   }
-  function mount(host,changed){
-    onChange=changed;const fragment=document.createDocumentFragment();
+  function mount(host,changed,opened){
+    onChange=changed;onOpen=opened;const fragment=document.createDocumentFragment();
     for(const spec of specs){
       const box=element('div','history-filter-card');box.id=spec.id;
       const heading=element('div','history-filter-card-heading');heading.append(element('span','',spec.title),element('span','history-filter-count'));
@@ -81,7 +90,13 @@ window.HistoryFilters=(()=>{
     }
     host.replaceChildren(fragment);specs.forEach(render);
   }
-  function update(value){catalog=value||{};specs.forEach(render);}
+  function update(value){
+    catalog=value||{};parameterCache=null;specs.forEach(render);
+    if(active&&dialog.open){renderDimensions();renderChoices();}
+  }
+  function setLoadStatus(message){
+    const status=$f('history-filter-load-status');status.textContent=message;status.hidden=!message;
+  }
   function values(){
     const parameterMode=applies('parameter');
     return {namespace:parameterMode?[...selected.get('namespace')]:[],parameter:parameterMode?[...selected.get('parameter')]:[],
@@ -101,8 +116,9 @@ window.HistoryFilters=(()=>{
   function renderDimensions(){
     const host=$f('history-filter-dimensions');host.hidden=active.key!=='parameter';
     if(host.hidden){host.replaceChildren();return;}
+    const expanded=new Set([...host.querySelectorAll('details[open]')].map(box=>box.id));
     host.replaceChildren(...dimensions.map(spec=>{
-      const box=element('details','history-dimension');box.id=spec.id;
+      const box=element('details','history-dimension');box.id=spec.id;box.open=expanded.has(spec.id);
       const summary=element('summary','history-dimension-summary');box.append(summary);
       const list=element('div','history-dimension-list');box.append(list);
       const set=draft.get(spec.key);
@@ -142,7 +158,7 @@ window.HistoryFilters=(()=>{
     active=spec;page=1;
     draft=new Map((spec.key==='parameter'?[spec,...dimensions]:[spec]).map(item=>[item.key,new Set(selected.get(item.key))]));
     $f('history-filter-title').textContent=spec.title;$f('history-filter-search').value='';
-    renderDimensions();renderChoices();dialog.showModal();$f('history-filter-search').focus();
+    renderDimensions();renderChoices();dialog.showModal();$f('history-filter-search').focus();onOpen();
   }
   for(const id of ['history-filter-close','history-filter-cancel'])$f(id).addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{clearTimeout(searchTimer);active=null;});
@@ -156,5 +172,5 @@ window.HistoryFilters=(()=>{
     for(const [key,selection] of draft)selected.set(key,selection);
     render(active);dialog.close();onChange();
   });
-  return{mount,update,values,selectedParameters,setType,reset};
+  return{mount,update,values,selectedParameters,setType,reset,setLoadStatus};
 })();

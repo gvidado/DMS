@@ -9,15 +9,26 @@ namespace TelemetryMonitor
     {
         private readonly CompactHistoryStore compactHistory=new CompactHistoryStore();
         private readonly object compactOptionsGate=new object();
-        private Dictionary<string,CompactHistoryChoice[]> compactOptions;
-        private string compactOptionsRevision="";
-        private long compactOptionsGeneration=-1,compactOptionsAt;
+        private volatile CompactOptionsSnapshot compactOptions;
+        private readonly System.Threading.Semaphore historyExportSlots=new System.Threading.Semaphore(1,1);
+        private sealed class CompactOptionsSnapshot
+        {
+            internal Dictionary<string,CompactHistoryChoice[]> Choices;
+            internal string Revision;
+            internal long Generation,At;
+        }
+
+        internal bool TryStartHistoryExport(){return historyExportSlots.WaitOne(0);}
+        internal void EndHistoryExport(){historyExportSlots.Release();}
 
         private object QueryCompact(HistoryStorageConfiguration settings, HistoryQuery query, bool includeColumns)
         {
             var cursor=CompactHistoryCursor.Decode(query);
             var columns=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
-            var hits=compactHistory.Scan(root,settings,query,cursor,columns,includeColumns).ToArray();
+            HistoryColumnWindow window=null;
+            if(query.Type=="wide"&&query.ColumnSize>0)
+                window=new HistoryColumnWindow{Offset=query.ColumnOffset,Size=Math.Min(64,query.ColumnSize)};
+            var hits=compactHistory.Scan(root,settings,query,cursor,columns,includeColumns,window:window).ToArray();
             var page=hits.Take(query.Size).ToArray();
             string next="";
             if(hits.Length>page.Length)
@@ -31,6 +42,8 @@ namespace TelemetryMonitor
             result["cursor"]=next;
             result["hasMore"]=next.Length>0;
             result["columns"]=columns.Values.OrderBy(field=>field.code,StringComparer.Ordinal).ToArray();
+            result["columnTotal"]=window==null?columns.Count:window.Total;
+            result["columnOffset"]=window==null?0:window.Offset;
             return result;
         }
 
@@ -56,28 +69,34 @@ namespace TelemetryMonitor
         internal object ReadHistoryOptions(bool refresh,bool legacy)
         {
             if(legacy)return QueryHistoryOptions(refresh);
-            lock(compactOptionsGate)
+            var settings=ActiveHistorySettings;
+            long generation=System.Threading.Interlocked.Read(ref historyDefinitionGeneration),now=System.Diagnostics.Stopwatch.GetTimestamp();
+            var snapshot=compactOptions;
+            bool refreshNeeded=refresh||snapshot==null||snapshot.Revision!=settings.Revision||snapshot.Generation!=generation||
+                now-snapshot.At>=30L*System.Diagnostics.Stopwatch.Frequency;
+            if(refreshNeeded&&System.Threading.Monitor.TryEnter(compactOptionsGate))
             {
-                var settings=ActiveHistorySettings;
-                long generation=System.Threading.Interlocked.Read(ref historyDefinitionGeneration);
-                long now=System.Diagnostics.Stopwatch.GetTimestamp();
-                if(refresh||compactOptions==null||compactOptionsRevision!=settings.Revision||compactOptionsGeneration!=generation||
-                    now-compactOptionsAt>=30L*System.Diagnostics.Stopwatch.Frequency)
+                try
                 {
                     var options=new Dictionary<string,Dictionary<string,CompactHistoryChoice>>(StringComparer.Ordinal);
                     compactHistory.Choices(root,settings,options);
-                    compactOptions=options.ToDictionary(category=>category.Key,
-                        category=>category.Value.Values.OrderBy(choice=>choice.label,StringComparer.Ordinal).ToArray());
-                    compactOptionsRevision=settings.Revision;
-                    compactOptionsGeneration=generation;
-                    compactOptionsAt=now;
+                    snapshot=new CompactOptionsSnapshot
+                    {
+                        Choices=options.ToDictionary(category=>category.Key,
+                            category=>category.Value.Values.OrderBy(choice=>choice.label,StringComparer.Ordinal).ToArray()),
+                        Revision=settings.Revision,Generation=generation,At=System.Diagnostics.Stopwatch.GetTimestamp()
+                    };
+                    compactOptions=snapshot;
                 }
-                var result=HistoryTimeMetadata();
-                foreach(var category in compactOptions)result[category.Key]=category.Value;
-                result["enabled"]=true;
-                result["definitionGeneration"]=compactOptionsGeneration;
-                return result;
+                finally{System.Threading.Monitor.Exit(compactOptionsGate);}
             }
+            if(snapshot==null||snapshot.Revision!=settings.Revision)
+                throw new InvalidOperationException("筛选选项正在加载，请稍后重试");
+            var result=HistoryTimeMetadata();
+            foreach(var category in snapshot.Choices)result[category.Key]=category.Value;
+            result["enabled"]=true;
+            result["definitionGeneration"]=snapshot.Generation;
+            return result;
         }
 
         private void CompactExportRows(HistoryStorageConfiguration settings, HistoryQuery query, Action<Dictionary<string,object>> consume)
@@ -103,25 +122,20 @@ namespace TelemetryMonitor
         {
             if(query.Legacy){ExportHistoryWorkbook(query,output);return;}
             query.Type="wide";SetCompactExportRange(query);
-            if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后导出");
-            try
+            var settings=ActiveHistorySettings;
+            var definitions=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
+            using(var scan=compactHistory.Scan(root,settings,query,new CompactHistoryCursor(),definitions,true,columnsOnly:true).GetEnumerator())
+                scan.MoveNext();
+            var columns=definitions.Values.OrderBy(field=>field.code,StringComparer.Ordinal).ToArray();
+            using(var workbook=new HistoryWorkbookWriter(output))
             {
-                var settings=ActiveHistorySettings;
-                var definitions=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
-                using(var scan=compactHistory.Scan(root,settings,query,new CompactHistoryCursor(),definitions,true,columnsOnly:true).GetEnumerator())
-                    scan.MoveNext();
-                var columns=definitions.Values.OrderBy(field=>field.code,StringComparer.Ordinal).ToArray();
-                using(var workbook=new HistoryWorkbookWriter(output))
+                int blocks=Math.Max(1,(columns.Length+HistoryWorkbookWriter.ParametersPerSheet-1)/HistoryWorkbookWriter.ParametersPerSheet);
+                for(int block=0;block<blocks;block++)
                 {
-                    int blocks=Math.Max(1,(columns.Length+HistoryWorkbookWriter.ParametersPerSheet-1)/HistoryWorkbookWriter.ParametersPerSheet);
-                    for(int block=0;block<blocks;block++)
-                    {
-                        workbook.StartColumns(columns.Skip(block*HistoryWorkbookWriter.ParametersPerSheet).Take(HistoryWorkbookWriter.ParametersPerSheet).ToArray());
-                        CompactExportRows(settings,query,workbook.Add);
-                    }
+                    workbook.StartColumns(columns.Skip(block*HistoryWorkbookWriter.ParametersPerSheet).Take(HistoryWorkbookWriter.ParametersPerSheet).ToArray());
+                    CompactExportRows(settings,query,workbook.Add);
                 }
             }
-            finally {querySlots.Release();}
         }
 
         internal void ExportSelectedCsv(HistoryQuery query,TextWriter output)
@@ -129,21 +143,16 @@ namespace TelemetryMonitor
             if(query.Legacy){ExportHistory(query,output);return;}
             if(query.Type!="packets"&&query.Type!="commands")throw new ArgumentException("参数历史请导出 Excel");
             SetCompactExportRange(query);
-            if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后导出");
-            try
+            string[] keys=query.Type=="packets"?new[]{"time","sourcePort","destinationIP","destinationPort","packet","apid","sequence","status"}:
+                new[]{"time","sourcePort","destinationIP","destinationPort","codes","names","length"};
+            string columns=query.Type=="packets"?"时间,来源端口,目的IP,目的端口,SPP包,APID,帧计数,状态":
+                "时间,来源端口,目的IP,目的端口,指令编号,指令名称,报文长度";
+            output.WriteLine(columns);
+            CompactExportRows(ActiveHistorySettings,query,row=>output.WriteLine(String.Join(",",keys.Select(key=>
             {
-                string[] keys=query.Type=="packets"?new[]{"time","sourcePort","destinationIP","destinationPort","packet","apid","sequence","status"}:
-                    new[]{"time","sourcePort","destinationIP","destinationPort","codes","names","length"};
-                string columns=query.Type=="packets"?"时间,来源端口,目的IP,目的端口,SPP包,APID,帧计数,状态":
-                    "时间,来源端口,目的IP,目的端口,指令编号,指令名称,报文长度";
-                output.WriteLine(columns);
-                CompactExportRows(ActiveHistorySettings,query,row=>output.WriteLine(String.Join(",",keys.Select(key=>
-                {
-                    object value=row[key];var array=value as string[];
-                    return Monitor.CsvCell(array!=null?String.Join(" / ",array):Convert.ToString(value));
-                }))));
-            }
-            finally{querySlots.Release();}
+                object value=row[key];var array=value as string[];
+                return Monitor.CsvCell(array!=null?String.Join(" / ",array):Convert.ToString(value));
+            }))));
         }
     }
 }

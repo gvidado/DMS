@@ -10,7 +10,7 @@ namespace TelemetryMonitor
         private readonly Stack<HistoryReader> idleReaders = new Stack<HistoryReader>();
         private bool readersClosed;
 
-        private HistoryReader OpenReader(string root, HistoryStorageConfiguration settings)
+        private HistoryReader OpenReader(string root, HistoryStorageConfiguration settings,long deadline=0)
         {
             lock (readerGate)
             {
@@ -19,11 +19,11 @@ namespace TelemetryMonitor
                     var reader = idleReaders.Pop();
                     if (reader.Revision == settings.Revision &&
                         Stopwatch.GetTimestamp() - reader.ReturnedAt < 45L * Stopwatch.Frequency)
-                        return reader;
+                    {reader.Deadline=deadline;return reader;}
                     reader.Close();
                 }
             }
-            return new HistoryReader(this, new HistoryPostgresClient(root, settings), settings.Revision);
+            return new HistoryReader(this, new HistoryPostgresClient(root, settings), settings.Revision){Deadline=deadline};
         }
 
         private void ReturnReader(HistoryReader reader)
@@ -55,14 +55,18 @@ namespace TelemetryMonitor
             private readonly HistoryPostgresClient database;
             private bool healthy = true, ready, packetMetadata, transaction;
             internal readonly string Revision;
-            internal long ReturnedAt;
+            internal long ReturnedAt,Deadline;
 
             internal HistoryReader(CompactHistoryStore store, HistoryPostgresClient database, string revision)
             { this.store = store; this.database = database; Revision = revision; }
 
             internal List<Dictionary<string, string>> Query(string sql, params string[] arguments)
             {
-                try { return database.Query(sql, arguments); }
+                try
+                {
+                    long statement=HistoryPostgresClient.Deadline(15);
+                    return database.QueryRead(sql,Deadline==0?statement:Math.Min(Deadline,statement),arguments);
+                }
                 catch { healthy = false; throw; }
             }
 
@@ -90,8 +94,8 @@ namespace TelemetryMonitor
             {
                 if (healthy && transaction)
                 {
-                    try { Query("ROLLBACK"); }
-                    catch (InvalidOperationException) { }
+                    try { database.QueryRead("ROLLBACK",HistoryPostgresClient.Deadline(1)); }
+                    catch (InvalidOperationException) { healthy=false; }
                     finally { transaction = false; }
                 }
                 if (healthy) store.ReturnReader(this);

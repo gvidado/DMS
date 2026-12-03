@@ -132,7 +132,7 @@ namespace TelemetryMonitor
 
         private IEnumerable<Dictionary<string,object>> CompactCurveRows(HistoryQuery query,Action check)
         {
-            foreach(var hit in compactHistory.Scan(root,ActiveHistorySettings,query,new CompactHistoryCursor(),null,false,unlimited:true,check:check))
+            foreach(var hit in compactHistory.Scan(root,ActiveHistorySettings,query,new CompactHistoryCursor(),null,false,unlimited:true,check:check,deadline:HistoryPostgresClient.Deadline(35)))
                 yield return hit.Row;
         }
 

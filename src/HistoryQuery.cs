@@ -12,11 +12,18 @@ namespace TelemetryMonitor
         internal string[] Values;
         internal bool IsList;
         internal string Json {get{return HistoryJson.Encode(Values);}}
+        private HashSet<string> lookup;
+        internal bool Contains(string value)
+        {
+            if(Values.Length<=8)return Values.Contains(value);
+            if(lookup==null)lookup=new HashSet<string>(Values,StringComparer.Ordinal);
+            return lookup.Contains(value);
+        }
     }
     internal sealed class HistoryQuery
     {
         internal string Type="samples",Start="",End="",Experiment="",Source="",Destination="",Direction="",Namespace="",Parameter="",Packet="",Command="",Status="",Session="",TimeBasis="",Quality="",Cursor="";
-        internal int Size=100;
+        internal int Size=100,ColumnOffset,ColumnSize;
         internal bool AllTime,Legacy;
         private readonly Dictionary<string,HistorySelection> selections=new Dictionary<string,HistorySelection>();
         internal HistoryQuery Copy(){return new HistoryQuery{Type=Type,Start=Start,End=End,Experiment=Experiment,Source=Source,Destination=Destination,Direction=Direction,Namespace=Namespace,Parameter=Parameter,Packet=Packet,Command=Command,Status=Status,Session=Session,TimeBasis=TimeBasis,Quality=Quality,Cursor=Cursor,Size=Size,AllTime=AllTime,Legacy=Legacy};}

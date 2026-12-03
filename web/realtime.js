@@ -28,7 +28,7 @@ window.RealtimeUI={start(user){
     try{deliver(await api('state'));}catch{if(alive()){setConnection(false);checkAuth();}}
     finally{
       polling=false;
-      const cadence=document.hidden?2000:160;
+      const cadence=document.hidden?2000:['history','history-config'].includes(app.view)?1000:160;
       if(alive()&&fallback)pollTimer=setTimeout(poll,Math.max(25,cadence-(performance.now()-started)));
     }
   }
