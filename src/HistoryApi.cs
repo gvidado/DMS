@@ -74,13 +74,19 @@ namespace TelemetryMonitor
             if(path=="/api/history/query"&&(method=="GET"||method=="POST")){Json(ctx.Response,historyStorage.ReadHistory(method=="POST"?ReadHistoryBody(ctx.Request):ReadHistoryQuery(ctx.Request)),200);return true;}
             if(path=="/api/history/curve"&&method=="POST")
             {
-                var body=Body(ctx.Request,32768);
+                var body=Body(ctx.Request,4*1024*1024);
                 string rawTolerance=HistoryQueryValue(body,"toleranceMs");
                 int tolerance=80;
                 if(rawTolerance.Length>0&&!Int32.TryParse(rawTolerance,NumberStyles.None,CultureInfo.InvariantCulture,out tolerance))
                     throw new ArgumentException("允许时间差请填写整数毫秒");
-                var result=historyStorage.ReadHistoryCurve(ReadHistoryBody(body),Text(body,"x").Trim(),Text(body,"y").Trim(),
-                    Text(body,"xSource").Trim(),Text(body,"ySource").Trim(),tolerance);
+                object rawY;
+                body.TryGetValue("y",out rawY);
+                var collection=rawY as System.Collections.IEnumerable;
+                bool single=rawY is string;
+                var y=single?new[]{(string)rawY}:collection==null||rawY is System.Collections.IDictionary
+                    ?new string[0]:collection.Cast<object>().Select(item=>item as string??"").ToArray();
+                var result=historyStorage.ReadHistoryCurve(ReadHistoryBody(body),Text(body,"x").Trim(),y,
+                    Text(body,"xSource").Trim(),Text(body,"ySource").Trim(),tolerance,single);
                 Json(ctx.Response,result,200);return true;
             }
             if(path=="/api/history/options"&&method=="GET"){Json(ctx.Response,historyStorage.ReadHistoryOptions(Query(ctx.Request,"refresh")=="true",HistoryTrue(Query(ctx.Request,"legacy"))),200);return true;}

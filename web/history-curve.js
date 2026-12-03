@@ -5,14 +5,16 @@ window.HistoryCurveUI=(()=>{
   panel.innerHTML=`
       <form id="history-curve-form">
         <div id="history-curve-axis-browser" class="rule-toolbar hidden">
-          <input id="history-curve-axis-search" type="search" aria-label="筛选坐标轴选项" placeholder="搜索轴参数名称或代号" autocomplete="off">
+          <input id="history-curve-axis-search" type="search" aria-label="筛选 X 轴选项" placeholder="搜索 X 轴参数名称或代号" autocomplete="off">
           <button id="history-curve-axis-prev" class="button small" type="button">上一组</button>
           <button id="history-curve-axis-next" class="button small" type="button">下一组</button>
           <span id="history-curve-axis-count" class="muted small-text"></span>
         </div>
         <div class="history-curve-inputs">
           <label>X 轴<select id="history-curve-x"></select></label>
-          <label>Y 轴<select id="history-curve-y" required></select></label>
+          <div class="history-curve-y-control"><span>Y 轴</span>
+            <button id="history-curve-y" class="button" type="button" aria-haspopup="dialog">选择 Y 参数</button>
+          </div>
           <label id="history-curve-tolerance-field" class="hidden">配对允许时间差（毫秒）<input id="history-curve-tolerance" type="number" min="0" max="60000" step="1" value="80" required></label>
           <label>图形<select id="history-curve-style"><option value="line">折线</option><option value="scatter">散点</option></select></label>
         </div>
@@ -21,57 +23,110 @@ window.HistoryCurveUI=(()=>{
           <span id="history-curve-summary" class="muted" role="status"></span></div>
         <p id="history-curve-error" class="form-error" role="alert"></p>
       </form>
+      <ul id="history-curve-legend" class="history-curve-legend hidden" aria-label="曲线图例"></ul>
       <div id="history-curve-plot-area" class="history-curve-plot hidden">
-        <canvas id="history-curve-canvas" aria-label="历史参数图"></canvas>
+        <canvas id="history-curve-canvas" tabindex="0" aria-label="历史参数图，点击采样点固定读数"></canvas>
         <div id="history-curve-tip" class="history-curve-tip hidden"></div>
+        <span id="history-curve-marker" class="history-curve-marker hidden" aria-hidden="true"></span>
+        <div id="history-curve-pin" class="history-curve-pin hidden" aria-live="polite">
+          <button id="history-curve-pin-close" class="icon-button" type="button" aria-label="关闭固定读数">×</button>
+          <div id="history-curve-pin-text"></div>
+        </div>
       </div>
     `;
-  const h=name=>panel.querySelector('#history-curve-'+name);
-  const canvas=h('canvas'),context=canvas.getContext('2d'),area=h('plot-area'),tip=h('tip');
-  const axisPageSize=160;
-  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointsOnScreen=[];
-  let parameters=[],axisLookup=new Map(),axisPage=0,axisTimer;
-  function label(id){return h(id).selectedOptions[0]?.textContent||'';}
+  const picker=element('dialog','parameter-dialog history-curve-y-dialog');
+  picker.setAttribute('aria-labelledby','history-curve-y-title');
+  picker.innerHTML=`<div class="dialog-heading"><h2 id="history-curve-y-title">选择 Y 轴参数</h2>
+    <button id="history-curve-y-close" class="icon-button" type="button" aria-label="关闭 Y 轴参数选择">×</button></div>
+    <div class="selector-toolbar">
+      <input id="history-curve-y-search" class="history-curve-y-search" type="search" aria-label="搜索 Y 轴参数" placeholder="搜索参数名称或代号" autocomplete="off">
+      <button id="history-curve-y-clear" class="text-button" type="button">清空</button>
+    </div>
+    <div id="history-curve-y-options" class="catalog-options"></div>
+    <div class="history-choice-pagination"><span id="history-curve-y-page"></span>
+      <button id="history-curve-y-prev" class="button small" type="button">上一页</button>
+      <button id="history-curve-y-next" class="button small" type="button">下一页</button></div>
+    <div class="dialog-footer"><span id="history-curve-y-count"></span><div>
+      <button id="history-curve-y-cancel" class="button" type="button">取消</button>
+      <button id="history-curve-y-confirm" class="button primary" type="button">确定</button></div></div>`;
+  document.body.append(picker);
+  const h=name=>panel.querySelector('#history-curve-'+name),pick=name=>picker.querySelector('#history-curve-y-'+name);
+  const canvas=h('canvas'),context=canvas.getContext('2d'),area=h('plot-area'),tip=h('tip'),pin=h('pin'),pinText=h('pin-text'),marker=h('marker');
+  const axisPageSize=160,colors=['#126690','#bf4b28','#238057','#7849a5','#ad6a13','#b63c78','#187f85','#5c6d2c','#4c57b1','#7f5240'];
+  let readFilters=()=>({}),validateFilters=()=>false,pending=null,data=null,pointsOnScreen=[],pinned=null;
+  let parameters=[],axisLookup=new Map(),axisPage=0,axisTimer,selectedY=new Set(),draftY=new Set(),yPage=0,yTimer;
+  function color(index){return colors[index]||'hsl('+((index*137.508)%360)+' 62% 39%)';}
   function syncAxis(){
     const useParameter=!!h('x').value;
     h('tolerance-field').classList.toggle('hidden',!useParameter);
     h('tolerance').disabled=!useParameter;
   }
-  function resetPlot(){data=null;pointsOnScreen=[];area.classList.add('hidden');tip.classList.add('hidden');}
+  function syncY(){
+    h('y').disabled=!parameters.length;
+    h('y').textContent=selectedY.size?'选择 Y 参数 · 已选 '+selectedY.size+' 项':'选择 Y 参数';
+    h('plot').disabled=!selectedY.size;
+  }
+  function clearPin(){pinned=null;pin.classList.add('hidden');marker.classList.add('hidden');}
+  function resetPlot(){
+    data=null;pointsOnScreen=[];clearPin();
+    for(const name of ['plot-area','tip','legend'])h(name).classList.add('hidden');
+  }
   function invalidate(){
-    pending?.abort();pending=null;resetPlot();
+    pending?.abort();pending=null;resetPlot();syncY();
     h('summary').textContent='';h('error').textContent='';
-    h('plot').disabled=!h('y').value;h('cancel').classList.add('hidden');
+    h('cancel').classList.add('hidden');
   }
   function mount(host,filters,validate){host.append(panel);readFilters=filters;validateFilters=validate;}
   function setVisible(visible){
     panel.classList.toggle('hidden',!visible);
-    if(!visible&&pending)invalidate();
-    if(visible)draw();
+    if(!visible){if(pending)invalidate();if(picker.open)picker.close();}
+    else draw();
   }
-  function renderAxisOptions(x=h('x').value,y=h('y').value){
-    const term=h('axis-search').value.trim().toLocaleLowerCase();
-    const matches=term?parameters.filter(item=>item.label.toLocaleLowerCase().includes(term)):parameters;
+  function matching(text){
+    const term=text.trim().toLocaleLowerCase();
+    return term?parameters.filter(item=>item.label.toLocaleLowerCase().includes(term)):parameters;
+  }
+  function renderAxisOptions(x=h('x').value){
+    const matches=matching(h('axis-search').value);
     const pages=Math.max(1,Math.ceil(matches.length/axisPageSize));
     axisPage=Math.min(pages-1,Math.max(0,axisPage));
     const options=new Map(matches.slice(axisPage*axisPageSize,(axisPage+1)*axisPageSize).map(item=>[item.value,item]));
-    for(const value of [x,y])if(value&&axisLookup.has(value)&&!options.has(value))options.set(value,axisLookup.get(value));
-    for(const [key,empty] of [['x','时间（北京时间）'],['y','请选择参数']]){
-      h(key).replaceChildren(new Option(empty,''),...[...options.values()].map(item=>new Option(item.label,item.value)));
-    }
+    if(x&&axisLookup.has(x)&&!options.has(x))options.set(x,axisLookup.get(x));
+    h('x').replaceChildren(new Option('时间（北京时间）',''),...[...options.values()].map(item=>new Option(item.label,item.value)));
     h('x').value=axisLookup.has(x)?x:'';
-    h('y').value=axisLookup.has(y)?y:'';
     h('axis-prev').disabled=axisPage===0;h('axis-next').disabled=axisPage+1>=pages;
     h('axis-count').textContent='第 '+(axisPage+1)+' / '+pages+' 组 · '+matches.length+' 项';
+  }
+  function renderYOptions(){
+    const matches=matching(pick('search').value),pages=Math.max(1,Math.ceil(matches.length/axisPageSize));
+    yPage=Math.max(0,Math.min(yPage,pages-1));
+    const fragment=document.createDocumentFragment();
+    for(const item of matches.slice(yPage*axisPageSize,(yPage+1)*axisPageSize)){
+      const row=element('label','catalog-option'),check=element('input');
+      check.type='checkbox';check.value=item.value;check.checked=draftY.has(item.value);
+      check.addEventListener('change',()=>{
+        if(check.checked)draftY.add(item.value);else draftY.delete(item.value);
+        pick('count').textContent='已选 '+draftY.size+' 项';
+      });
+      row.append(check,element('span','option-name',item.label));fragment.append(row);
+    }
+    if(!matches.length)fragment.append(element('p','catalog-empty muted','没有匹配的参数'));
+    pick('options').replaceChildren(fragment);
+    pick('count').textContent='已选 '+draftY.size+' 项';
+    pick('page').textContent='第 '+(yPage+1)+' / '+pages+' 页';
+    pick('prev').disabled=yPage===0;pick('next').disabled=yPage+1>=pages;
   }
   function setParameters(items){
     const next=items.map(item=>({value:item.value,label:[item.label||item.value,item.packetName].filter(Boolean).join(' · ')}));
     if(next.length===parameters.length&&next.every((item,i)=>item.value===parameters[i].value&&item.label===parameters[i].label))return;
-    const x=h('x').value,y=h('y').value;
+    const x=h('x').value;
     parameters=next;axisLookup=new Map(next.map(item=>[item.value,item]));axisPage=0;
+    selectedY=new Set([...selectedY].filter(value=>axisLookup.has(value)));
+    if(!selectedY.size&&parameters.length)selectedY.add(parameters[0].value);
     h('axis-search').value='';
     h('axis-browser').classList.toggle('hidden',parameters.length<=axisPageSize);
-    renderAxisOptions(x,axisLookup.has(y)?y:parameters[0]?.value||'');
+    renderAxisOptions(x);
+    if(picker.open){draftY=new Set([...draftY].filter(value=>axisLookup.has(value)));renderYOptions();}
     if(x&&!h('x').value)h('style').value='line';
     syncAxis();invalidate();
     if(!parameters.length)h('summary').textContent='当前筛选范围内没有可选的历史参数。';
@@ -97,7 +152,7 @@ window.HistoryCurveUI=(()=>{
     return {ratio:value=>(value/magnitude-low)/span,value:part=>Math.max(-Number.MAX_VALUE,Math.min(Number.MAX_VALUE,(low+part*span)*magnitude))};
   }
   function draw(){
-    if(!data||!data.points.length||panel.classList.contains('hidden'))return;
+    if(!data||panel.classList.contains('hidden'))return;
     const width=area.clientWidth,height=area.clientHeight,ratio=window.devicePixelRatio||1;
     if(width<1||height<1)return;
     canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
@@ -120,43 +175,103 @@ window.HistoryCurveUI=(()=>{
       context.fillText(data.timeAxis?fmtTime(value,timeSpan):fmtNumber(value),x,bottom+17);
     }
     context.strokeStyle='#87a8bd';context.beginPath();context.moveTo(left,top);context.lineTo(left,bottom);context.lineTo(right,bottom);context.stroke();
-    pointsOnScreen=data.points.map(point=>({point,px:left+xAxis.ratio(point.x)*widthPlot,py:bottom-yAxis.ratio(point.y)*heightPlot}));
+    pointsOnScreen=[];
     context.save();context.beginPath();context.rect(left-4,top-4,widthPlot+8,heightPlot+8);context.clip();
-    context.strokeStyle='#126690';context.fillStyle='#126690';context.lineWidth=1.6;
     const line=h('style').value==='line';
-    if(line&&pointsOnScreen.length>1){
-      context.beginPath();
-      for(const [index,point] of pointsOnScreen.entries()){
-        if(index===0)context.moveTo(point.px,point.py);else context.lineTo(point.px,point.py);
+    for(const series of data.series){
+      const projected=series.points.map(point=>({series,point,px:left+xAxis.ratio(point.x)*widthPlot,py:bottom-yAxis.ratio(point.y)*heightPlot}));
+      for(const item of projected)pointsOnScreen.push(item);
+      context.strokeStyle=series.color;context.fillStyle=series.color;context.lineWidth=1.6;
+      if(line&&projected.length>1){
+        context.beginPath();
+        projected.forEach((item,index)=>{
+          if(index===0)context.moveTo(item.px,item.py);else context.lineTo(item.px,item.py);
+        });
+        context.stroke();
       }
-      context.stroke();
-    }
-    if(!line||pointsOnScreen.length<=60)for(const point of pointsOnScreen){
-      context.beginPath();context.arc(point.px,point.py,2.6,0,Math.PI*2);context.fill();
+      if(!line||projected.length<=60)for(const item of projected){
+        context.beginPath();context.arc(item.px,item.py,2.6,0,Math.PI*2);context.fill();
+      }
     }
     context.restore();
     context.fillStyle='#224963';context.textAlign='center';context.fillText(data.xLabel,left+widthPlot/2,height-11,widthPlot);
     context.textAlign='left';context.fillText(data.yLabel,left,11,widthPlot);
     tip.classList.add('hidden');
+    if(pinned){
+      const point=pointsOnScreen.find(item=>item.point===pinned.point);
+      if(point)showPin(point);
+    }
   }
   function prettyTime(value){return String(value||'').replace('T',' ').replace(/\+08:00$/,'');}
-  canvas.addEventListener('pointermove',event=>{
-    const rect=canvas.getBoundingClientRect(),left=event.clientX-rect.left,top=event.clientY-rect.top;
-    let nearest=null,distance=18*18;
-    for(const item of pointsOnScreen){
-      const next=(item.px-left)**2+(item.py-top)**2;
-      if(next<distance){nearest=item.point;distance=next;}
+  function readout(item){
+    const {point,series}=item;
+    const lines=[series.label,'X  '+(data.timeAxis?prettyTime(point.time):point.xValue),'Y  '+point.yValue];
+    if(!data.timeAxis){
+      lines.push('采样时间  '+prettyTime(point.time));
+      if(point.xTime!==point.time&&point.xTime)lines.push('X 采样时间  '+prettyTime(point.xTime));
     }
-    if(!nearest){tip.classList.add('hidden');return;}
-    const lines=[prettyTime(nearest.time),'Y '+nearest.yValue];
-    if(!data.timeAxis)lines.push('X '+nearest.xValue+' · '+prettyTime(nearest.xTime));
-    tip.textContent=lines.join('\n');tip.classList.remove('hidden');
-    tip.style.left=Math.max(0,Math.min(left+12,area.clientWidth-tip.offsetWidth-8))+'px';
-    tip.style.top=Math.max(0,Math.min(top+12,area.clientHeight-tip.offsetHeight-8))+'px';
+    return lines.join('\n');
+  }
+  function place(box,x,y){
+    const gap=12;
+    let left=x+gap,top=y+gap;
+    if(left+box.offsetWidth>area.clientWidth-6)left=x-gap-box.offsetWidth;
+    if(top+box.offsetHeight>area.clientHeight-6)top=y-gap-box.offsetHeight;
+    box.style.left=Math.max(6,Math.min(left,area.clientWidth-box.offsetWidth-6))+'px';
+    box.style.top=Math.max(6,Math.min(top,area.clientHeight-box.offsetHeight-6))+'px';
+  }
+  function showPin(item){
+    pinned=item;pinText.textContent=readout(item);
+    pin.style.setProperty('--series-color',item.series.color);
+    marker.style.setProperty('--series-color',item.series.color);
+    marker.style.left=item.px+'px';marker.style.top=item.py+'px';
+    for(const node of [marker,pin])node.classList.remove('hidden');
+    tip.classList.add('hidden');place(pin,item.px,item.py);
+  }
+  function nearest(event){
+    const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left-canvas.clientLeft,y=event.clientY-rect.top-canvas.clientTop;
+    let best=null,distance=18*18;
+    for(const item of pointsOnScreen){
+      const value=(item.px-x)**2+(item.py-y)**2;
+      if(value<distance){best=item;distance=value;}
+    }
+    return best;
+  }
+  canvas.addEventListener('pointermove',event=>{
+    if(pinned)return;
+    const item=nearest(event);
+    if(!item){tip.classList.add('hidden');return;}
+    tip.textContent=readout(item);tip.classList.remove('hidden');place(tip,item.px,item.py);
   });
   canvas.addEventListener('pointerleave',()=>tip.classList.add('hidden'));
+  canvas.addEventListener('click',event=>{const item=nearest(event);if(item)showPin(item);});
+  h('pin-close').addEventListener('click',clearPin);
+  panel.addEventListener('keydown',event=>{if(event.key==='Escape'&&pinned){clearPin();event.preventDefault();}});
+  h('y').addEventListener('click',()=>{
+    draftY=new Set(selectedY);pick('search').value='';yPage=0;renderYOptions();
+    picker.showModal();pick('search').focus();
+  });
+  for(const key of ['close','cancel'])pick(key).addEventListener('click',()=>picker.close());
+  picker.addEventListener('close',()=>clearTimeout(yTimer));
+  pick('search').addEventListener('input',()=>{clearTimeout(yTimer);yTimer=setTimeout(()=>{yPage=0;renderYOptions();},120);});
+  pick('prev').addEventListener('click',()=>{yPage--;renderYOptions();});
+  pick('next').addEventListener('click',()=>{yPage++;renderYOptions();});
+  pick('clear').addEventListener('click',()=>{draftY.clear();renderYOptions();});
+  pick('confirm').addEventListener('click',()=>{
+    selectedY=new Set([...draftY].filter(value=>axisLookup.has(value)));picker.close();invalidate();
+  });
+  function renderLegend(series){
+    const fragment=document.createDocumentFragment();
+    for(const item of series){
+      const line=element('li','history-curve-legend-entry'),swatch=element('span','history-curve-swatch');
+      swatch.style.backgroundColor=item.color;
+      line.append(swatch,element('span','',item.label+(item.points.length?'':' · 无数据')));
+      line.title=item.label;fragment.append(line);
+    }
+    h('legend').replaceChildren(fragment);h('legend').classList.remove('hidden');
+  }
   h('x').addEventListener('change',()=>{syncAxis();h('style').value=h('x').value?'scatter':'line';});
-  for(const key of ['x','y','tolerance'])h(key).addEventListener('change',invalidate);
+  for(const key of ['x','tolerance'])h(key).addEventListener('change',invalidate);
   h('style').addEventListener('change',draw);
   h('axis-search').addEventListener('input',()=>{clearTimeout(axisTimer);axisTimer=setTimeout(()=>{axisPage=0;renderAxisOptions();},120);});
   h('axis-prev').addEventListener('click',()=>{axisPage--;renderAxisOptions();});
@@ -165,31 +280,33 @@ window.HistoryCurveUI=(()=>{
   new ResizeObserver(draw).observe(area);
   h('form').addEventListener('submit',async event=>{
     event.preventDefault();
-    if(!app.user||!validateFilters()||!h('form').reportValidity())return;
+    if(!app.user||!selectedY.size||!validateFilters()||!h('form').reportValidity())return;
     pending?.abort();const request=pending=new AbortController();
-    const x=h('x').value,y=h('y').value;
-    const labels={xLabel:label('x'),yLabel:label('y')};
+    const x=h('x').value,y=[...selectedY],xLabel=h('x').selectedOptions[0]?.textContent||'';
+    const names=new Map(y.map(value=>[value,axisLookup.get(value)?.label||value]));
     resetPlot();h('error').textContent='';h('summary').textContent='正在查询参数…';h('plot').disabled=true;h('cancel').classList.remove('hidden');
     try{
       const result=await HistoryRequests.json('curve',{controller:request,timeout:38000,
         body:{...readFilters(),type:'wide',x,y,toleranceMs:x?Number(h('tolerance').value):0}});
       if(pending!==request)return;
-      if(!result.points.length){
+      const series=result.series.map((item,index)=>({...item,label:names.get(item.parameter)||item.parameter,color:color(index)}));
+      const count=series.reduce((total,item)=>total+item.points.length,0);
+      if(!count){
         h('summary').textContent=result.unmatched?'没有满足时间差的采样点（未配对 '+result.unmatched+' 个）':'这个时间范围内没有可绘图的有效数值。';
         return;
       }
-      data={...result,...labels,timeAxis:!x};
-      h('summary').textContent='匹配 '+result.matched+' 点'+(result.unmatched?' · 未配对 '+result.unmatched+' 点':'')+
-        (result.downsampled?' · 显示 '+result.points.length+' 点，保留极值':'');
-      area.classList.remove('hidden');draw();
+      data={...result,series,xLabel,yLabel:series.length===1?series[0].label:'Y 参数值',timeAxis:!x};
+      h('summary').textContent=(series.length>1?series.length+' 条曲线 · ':'')+'匹配 '+result.matched+' 点'+
+        (result.unmatched?' · 未配对 '+result.unmatched+' 点':'')+(result.downsampled?' · 显示 '+count+' 点，保留极值':'');
+      renderLegend(series);area.classList.remove('hidden');draw();
     }catch(error){
       if(pending===request){
         h('summary').textContent=error.name==='AbortError'?'已取消等待':'';
         if(error.name!=='AbortError')h('error').textContent=error.message;
       }
-    }finally{if(pending===request){pending=null;h('plot').disabled=false;h('cancel').classList.add('hidden');}}
+    }finally{if(pending===request){pending=null;syncY();h('cancel').classList.add('hidden');}}
   });
-  function reset(){invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
+  function reset(){if(picker.open)picker.close();invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
   renderAxisOptions();syncAxis();invalidate();
   return{mount,setVisible,setParameters,invalidate,reset,submit:()=>h('form').requestSubmit()};
 })();

@@ -25,22 +25,25 @@ namespace TelemetryMonitor
 
     internal sealed class HistoryCurve
     {
-        private const int PointLimit=4000, BucketCount=640;
+        internal const int DefaultPointLimit=4000;
         private const long UnixTicks=621355968000000000;
         private readonly long start,span,tolerance;
         private readonly bool timeAxis;
+        private readonly int pointLimit;
         private readonly Queue<HistoryCurveSample> waiting=new Queue<HistoryCurveSample>();
         private HistoryCurveSample previousX;
         private List<HistoryCurvePoint> exact=new List<HistoryCurvePoint>();
-        private readonly HistoryCurvePoint[][] buckets=new HistoryCurvePoint[BucketCount][];
+        private readonly HistoryCurvePoint[][] buckets;
         internal long YCount,Matched;
         internal double XMinimum=Double.PositiveInfinity,XMaximum=Double.NegativeInfinity;
         internal double YMinimum=Double.PositiveInfinity,YMaximum=Double.NegativeInfinity;
 
-        internal HistoryCurve(long start,long end,bool timeAxis,int toleranceMs)
+        internal HistoryCurve(long start,long end,bool timeAxis,int toleranceMs,int pointLimit=DefaultPointLimit)
         {
             this.start=start;span=Math.Max(end-start,1);this.timeAxis=timeAxis;
             tolerance=toleranceMs*TimeSpan.TicksPerMillisecond;
+            this.pointLimit=pointLimit;
+            buckets=new HistoryCurvePoint[Math.Max(1,Math.Min(640,pointLimit/6))][];
         }
 
         private void Point(HistoryCurveSample x,HistoryCurveSample y)
@@ -56,9 +59,9 @@ namespace TelemetryMonitor
             if(exact!=null)
             {
                 exact.Add(point);
-                if(exact.Count>PointLimit)exact=null;
+                if(exact.Count>pointLimit)exact=null;
             }
-            int index=Math.Min(BucketCount-1,Math.Max(0,(int)((y.Ticks-start)*(double)BucketCount/span)));
+            int index=Math.Min(buckets.Length-1,Math.Max(0,(int)((y.Ticks-start)*(double)buckets.Length/span)));
             var bucket=buckets[index];
             if(bucket==null){buckets[index]=new[]{point,point,point,point,point,point};return;}
             bucket[1]=point;
@@ -103,6 +106,26 @@ namespace TelemetryMonitor
             while(waiting.Count>0)Emit(waiting.Dequeue(),null);
             if(exact!=null)return exact.ToArray();
             return buckets.Where(bucket=>bucket!=null).SelectMany(bucket=>bucket).Distinct().OrderBy(point=>point.Order).ToArray();
+        }
+    }
+
+    internal sealed class HistoryCurveSeries
+    {
+        public string parameter;
+        public HistoryCurvePoint[] points;
+        public long matched,unmatched;
+        public bool downsampled;
+        public double xMinimum,xMaximum,yMinimum,yMaximum;
+
+        internal static HistoryCurveSeries Finish(string parameter,HistoryCurve curve)
+        {
+            var points=curve.Finish();
+            return new HistoryCurveSeries
+            {
+                parameter=parameter,points=points,matched=curve.Matched,unmatched=curve.YCount-curve.Matched,downsampled=curve.Matched>points.Length,
+                xMinimum=points.Length==0?0:curve.XMinimum,xMaximum=points.Length==0?0:curve.XMaximum,
+                yMinimum=points.Length==0?0:curve.YMinimum,yMaximum=points.Length==0?0:curve.YMaximum
+            };
         }
     }
 
@@ -153,11 +176,12 @@ namespace TelemetryMonitor
             }
         }
 
-        internal object ReadHistoryCurve(HistoryQuery query,string x,string y,string xSource,string ySource,int tolerance)
+        internal object ReadHistoryCurve(HistoryQuery query,string x,string[] y,string xSource,string ySource,int tolerance,bool single)
         {
             if(String.IsNullOrWhiteSpace(query.Start)||String.IsNullOrWhiteSpace(query.End))
                 throw new ArgumentException("请指定绘图的开始和结束时间");
-            if(String.IsNullOrWhiteSpace(y)||x.Length>200||y.Length>200)
+            var references=y.Select(value=>value.Trim()).Distinct(StringComparer.Ordinal).ToArray();
+            if(references.Length==0||x.Length>200||references.Any(value=>value.Length==0||value.Length>200))
                 throw new ArgumentException("请选择有效的坐标轴参数");
             if(tolerance<0||tolerance>60000)throw new ArgumentException("允许时间差应为0至60000毫秒");
             if(!query.Legacy){xSource="";ySource="";}
@@ -165,16 +189,19 @@ namespace TelemetryMonitor
             if((xSource.Length>0&&!System.Net.IPAddress.TryParse(xSource,out ip))||
                (ySource.Length>0&&!System.Net.IPAddress.TryParse(ySource,out ip)))throw new ArgumentException("坐标轴来源 IP 无效");
             query.Type="wide";query.AllTime=false;query.Size=500;
-            query.Parameter=HistoryJson.Encode(new[]{x,y}.Where(item=>item.Length>0).Distinct().ToArray());
+            query.Parameter=HistoryJson.Encode(references.Concat(new[]{x}).Where(item=>item.Length>0).Distinct().ToArray());
             if(ySource.Length>0&&(x.Length==0||xSource.Length>0))
                 query.Source=HistoryJson.Encode(new[]{xSource,ySource}.Where(item=>item.Length>0).Distinct().ToArray());
             query.Validate();
             long start=DateTime.Parse(query.Start,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal).Ticks;
             long end=DateTime.Parse(query.End,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal).Ticks;
-            var curve=new HistoryCurve(start,end,x.Length==0,tolerance);
             if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后重试");
             try
             {
+                // Bound the combined display size without removing any selected series.
+                int perSeries=Math.Max(6,Math.Min(HistoryCurve.DefaultPointLimit,24000/references.Length));
+                var curves=references.ToDictionary(reference=>reference,
+                    reference=>new HistoryCurve(start,end,x.Length==0,tolerance,perSeries),StringComparer.Ordinal);
                 var stopwatch=Stopwatch.StartNew();
                 Action check=()=>
                 {
@@ -184,12 +211,31 @@ namespace TelemetryMonitor
                 {
                     if(query.Legacy)check();
                     long ticks=Int64.Parse(Convert.ToString(row["eventTicks"]),CultureInfo.InvariantCulture);
-                    curve.Add(ticks,NumericCurveValue(row,x,ticks,xSource),NumericCurveValue(row,y,ticks,ySource));
+                    var horizontal=NumericCurveValue(row,x,ticks,xSource);
+                    if(horizontal==null&&!query.Legacy)
+                    {
+                        // A time-based row or a row without X only affects the Y values actually present.
+                        var values=(Dictionary<string,object>)row["values"];
+                        foreach(string reference in values.Keys)
+                        {
+                            HistoryCurve curve;
+                            if(curves.TryGetValue(reference,out curve))
+                                curve.Add(ticks,null,NumericCurveValue(row,reference,ticks,ySource));
+                        }
+                    }
+                    else
+                        foreach(string reference in references)
+                            curves[reference].Add(ticks,horizontal,NumericCurveValue(row,reference,ticks,ySource));
                 }
-                var points=curve.Finish();
-                return new{points,matched=curve.Matched,unmatched=curve.YCount-curve.Matched,downsampled=curve.Matched>points.Length,
-                    xMinimum=points.Length==0?0:curve.XMinimum,xMaximum=points.Length==0?0:curve.XMaximum,
-                    yMinimum=points.Length==0?0:curve.YMinimum,yMaximum=points.Length==0?0:curve.YMaximum};
+                var series=references.Select(reference=>HistoryCurveSeries.Finish(reference,curves[reference])).ToArray();
+                if(single)return series[0];
+                var plotted=series.Where(item=>item.points.Length>0).ToArray();
+                return new
+                {
+                    series,matched=series.Sum(item=>item.matched),unmatched=series.Sum(item=>item.unmatched),downsampled=series.Any(item=>item.downsampled),
+                    xMinimum=plotted.Length==0?0:plotted.Min(item=>item.xMinimum),xMaximum=plotted.Length==0?0:plotted.Max(item=>item.xMaximum),
+                    yMinimum=plotted.Length==0?0:plotted.Min(item=>item.yMinimum),yMaximum=plotted.Length==0?0:plotted.Max(item=>item.yMaximum)
+                };
             }
             finally{querySlots.Release();}
         }
