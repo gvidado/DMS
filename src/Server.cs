@@ -48,14 +48,15 @@ namespace TelemetryMonitor
             }
         }
         private const int DisplayRefreshMilliseconds = 160;
-        private void WriteLiveEvents(HttpListenerResponse response, Session session, bool compact, bool includeTrends)
+        private static readonly List<string> NoDisplayRows = new List<string>();
+        private void WriteLiveEvents(HttpListenerResponse response, Session session, bool compact, bool includeTrends, bool includeRows)
         {
             var cursor = compact ? new Monitor.LiveReadingCursor() : null;
             var clock = Stopwatch.StartNew();
             long next = 0;
             while (running && auth.Find(session.Token) != null)
             {
-                WriteLiveEvent(response, "", LiveDisplaySnapshot(liveMonitor, session, cursor, compact && includeTrends));
+                WriteLiveEvent(response, "", LiveDisplaySnapshot(liveMonitor, session, cursor, compact && includeTrends, includeRows: includeRows));
                 next += DisplayRefreshMilliseconds;
                 long now = clock.ElapsedMilliseconds;
                 if (next <= now) next = now + DisplayRefreshMilliseconds;
@@ -64,8 +65,9 @@ namespace TelemetryMonitor
         }
 
         private object LiveDisplaySnapshot(Monitor liveMonitor, Session session, Monitor.LiveReadingCursor cursor = null,
-            bool includeTrends = false, string trendAfter = null)
+            bool includeTrends = false, string trendAfter = null, bool includeRows = true)
         {
+            if (!includeRows) return liveMonitor.Snapshot(NoDisplayRows);
             var selection = auth.ResolveDisplaySelection(session, liveMonitor.Catalog);
             return liveMonitor.Snapshot(selection.Resolved, cursor, includeTrends ? selection : null, trendAfter);
         }
@@ -177,7 +179,7 @@ namespace TelemetryMonitor
                 if (path == "/api/config" && req.HttpMethod == "GET")
                 { lock (monitor.Gate) Json(res, monitor.Config, 200); return; }
                 if (path == "/api/state" && req.HttpMethod == "GET")
-                { Json(res, LiveDisplaySnapshot(monitor, session, includeTrends: Query(req, "trends") == "1", trendAfter: Query(req, "trendAfter")), 200); return; }
+                { Json(res, LiveDisplaySnapshot(monitor, session, includeTrends: Query(req, "trends") == "1", trendAfter: Query(req, "trendAfter"), includeRows: Query(req, "rows") != "0"), 200); return; }
                 if (path == "/api/telemetry/history" && req.HttpMethod == "GET")
                 { Json(res, monitor.ReadEngineeringHistory(Query(req, "reference"), Query(req, "parameterId"), Query(req, "sourceIP")), 200); return; }
                 if (path == "/api/packet" && req.HttpMethod == "GET")
@@ -199,7 +201,7 @@ namespace TelemetryMonitor
                     try
                     {
                         res.ContentType = "text/event-stream; charset=utf-8"; res.SendChunked = true; res.KeepAlive = true;
-                        WriteLiveEvents(res, session, Query(req, "compact") == "1", Query(req, "trends") == "1");
+                        WriteLiveEvents(res, session, Query(req, "compact") == "1", Query(req, "trends") == "1", Query(req, "rows") != "0");
                     }
                     finally { auth.CloseStream(session); }
                     return;

@@ -3,7 +3,7 @@ window.ParameterDisplayUI = (() => {
   names['parameter-displays'] = ['参数显示配置', '配置显示画面及各参数框，保存后用于实时参数页面。'];
   const MIN_W=300, MIN_H=180, clone=x=>JSON.parse(JSON.stringify(x));
   let saved=null,draft=null,screenId='',editingId='',boxId='',dirty=false,busy=false,inspectorOpen=false,property='geometry',drag=null,pollAt=0,polling=false,epoch=0;
-  const cells=new Map(),editorCells=new Map(),nodeText=new WeakMap(),monitorObservers=new Set(); let monitorStamp='',editorStamp='',monitorCatalog=null,editorCatalog=null,monitorScreen=null,lastRows=null,viewportFrame=0;
+  const cells=new Map(),editorCells=new Map(),nodeText=new WeakMap();let monitorStamp='',editorStamp='',monitorCatalog=null,editorCatalog=null,monitorScreen=null,lastRows=null,viewportFrame=0,rowFrame=0;
   let positionUser='',positionTimer=0,positionFrame=0,restoreFrame=0,restoringPosition=false;
   const monitorPositions=new Map();
   const config=element('section','view hidden');config.id='view-parameter-displays';
@@ -53,7 +53,7 @@ window.ParameterDisplayUI = (() => {
     if(!items.length)return;
     const nodes=new Map([...$('pd-editor-canvas').children].map(node=>[node.dataset.boxId,node]));
     for(const item of items){const node=nodes.get(item.Id);if(node)position(node,item);}
-    canvasSize($('pd-editor-canvas'),currentScreen());updateGeometry();mark();
+    canvasSize($('pd-editor-canvas'),currentScreen());scheduleVisibleRows();updateGeometry();mark();
   }
   const key=()=> 'telemetry.parameter-screen.v1:'+encodeURIComponent(app.user?.username||'');
   const positionKey=()=> 'telemetry.parameter-position.v1:'+encodeURIComponent(positionUser);
@@ -75,6 +75,7 @@ window.ParameterDisplayUI = (() => {
     const apply=()=>{if(app.view!=='parameters'||monitorScreen!==target)return;const saved=monitorPositions.get(target?.Id)||{},point=(el,value)=>{el.scrollLeft=Number.isFinite(value?.left)?Math.max(0,value.left):0;el.scrollTop=Number.isFinite(value?.top)?Math.max(0,value.top):0;};
       point($('pd-monitor-viewport'),saved.viewport);point($('pd-screen-tabs'),saved.tabs);
       for(const box of $('pd-monitor-canvas').querySelectorAll('.pd-box'))point(box.querySelector('.pd-box-body'),saved.boxes?.[box.dataset.boxId]);
+      updateVisibleRows();
     };
     viewportSize();apply();restoreFrame=requestAnimationFrame(()=>{restoreFrame=0;apply();restoringPosition=false;});
   }
@@ -91,7 +92,7 @@ window.ParameterDisplayUI = (() => {
     if(!saved.Screens.some(s=>s.Id===screenId))screenId=saved.Screens.some(s=>s.Id===stored)?stored:saved.Screens[0].Id;
     if(!draft.Screens.some(s=>s.Id===editingId))editingId=screenId;
     if(!currentBox())boxId=currentScreen()?.Boxes[0]?.Id||'';
-    app.user.selected=selectedIds(saved);monitorStamp='';editorStamp='';
+    app.user.selected=selectedIds(saved);if(!$('parameter-dialog').open)app.selection=new Set(app.user.selected);monitorStamp='';editorStamp='';
     setText('pd-save-state','配置已保存');$('pd-error').textContent='';
   }
   async function load(){
@@ -102,7 +103,7 @@ window.ParameterDisplayUI = (() => {
   async function poll(){
     if(polling||!saved||!app.user||!['parameters','parameter-displays'].includes(app.view)||performance.now()-pollAt<3000)return;
     pollAt=performance.now();polling=true;const user=app.user,requestEpoch=epoch,revision=saved.Revision;
-    try{const value=await api('parameter-displays');if(app.user!==user||requestEpoch!==epoch||saved?.Revision!==revision||value.Revision===saved.Revision)return;
+    try{const value=await api('parameter-displays?revision='+encodeURIComponent(revision));if(app.user!==user||requestEpoch!==epoch||saved?.Revision!==revision||value.Revision===saved.Revision)return;
       if(dirty){$('pd-error').textContent='其他页面已更新显示配置。本页修改仍保留，请重新载入后再编辑。';return;}
       applyLoaded(value);if(app.view==='parameters')renderMonitor();else renderEditor();
     }catch{}finally{polling=false;}
@@ -117,7 +118,7 @@ window.ParameterDisplayUI = (() => {
     const viewport=app.view==='parameters'?$('pd-monitor-viewport'):app.view==='parameter-displays'?$('pd-editor-viewport'):null;if(!viewport)return;
     const height=Math.max(360,window.innerHeight-viewport.getBoundingClientRect().top-24);
     const size=height+'px';if(viewport.style.height!==size)viewport.style.height=size;if(app.view==='parameters'&&$('pd-screen-tabs').style.maxHeight!==size)$('pd-screen-tabs').style.maxHeight=size;
-    canvasSize(viewport.firstElementChild,app.view==='parameters'?activeScreen():currentScreen());
+    canvasSize(viewport.firstElementChild,app.view==='parameters'?activeScreen():currentScreen());scheduleVisibleRows();
   }
   function updateGeometry(){
     const b=currentBox();$('pd-geometry').textContent=b?b.Name+' · X '+b.X+'  Y '+b.Y+' · '+b.Width+' × '+b.Height+' px':'未选择参数框';
@@ -127,12 +128,11 @@ window.ParameterDisplayUI = (() => {
   function reading(id){
     const p=app.definitions.get(id),r=(latestRows||new Map()).get(id);let status=r?.status||'待接收';
     if(!p)status='参数已失配';else if(!isActive(p))status='未启用布局';
-    if(app.state&&!app.connected)status='连接中断';
+    if(app.state&&(!app.connected||viewportUnavailable))status='连接中断';
     const valid=p&&isActive(p);return{p,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':'',trend:valid?trends.get(id):null};
   }
   let latestRows=new Map(),lastConnected=null;
   const trends=new Map();
-  const entriesByParameter=new WeakMap();
   function updateCell(entry){
     const {p,status,value,time,hex,trend}=reading(entry.id);
     setNode(entry.value,value);if(entry.hex)setNode(entry.hex,hex?'HEX '+hex:'');if(entry.time)setNode(entry.time,time);
@@ -143,15 +143,16 @@ window.ParameterDisplayUI = (() => {
   function drawTrend(entry,series,valid){
     if(entry.trendSeries===series&&entry.trendRevision===series?.revision&&entry.trendValid===valid)return;
     entry.trendSeries=series;entry.trendRevision=series?.revision;entry.trendValid=valid;
-    const canvas=entry.chart,ctx=canvas.getContext('2d'),{width,height}=canvas;
-    if(!ctx)return;
-    ctx.clearRect(0,0,width,height);
-    const count=series?.count||0;
+    const canvas=entry.chart,count=series?.count||0,{width,height}=canvas;
+    canvas.classList.toggle('pd-trend-empty',!count);
     if(!count){
       canvas.setAttribute('aria-label','趋势曲线暂无有效数值');
-      ctx.fillStyle='#b6c7ce';ctx.fillRect((width-20)/2,height/2-1,20,2);
+      entry.chartContext?.clearRect(0,0,width,height);
       return;
     }
+    const ctx=entry.chartContext||(entry.chartContext=canvas.getContext('2d'));
+    if(!ctx)return;
+    ctx.clearRect(0,0,width,height);
     canvas.setAttribute('aria-label','最近 '+count+' 个有效数值的趋势'+(valid?'':'（当前数据非有效）'));
     const padding=6,bottom=height-padding;
     // The canvas uses two bitmap pixels per CSS pixel. Keep both extrema in
@@ -176,43 +177,51 @@ window.ParameterDisplayUI = (() => {
     ctx.fillStyle=valid?'#148d95':'#7c96a4';ctx.fill();
   }
   function setNode(el,value){const text=String(value);if(nodeText.get(el)!==text){nodeText.set(el,text);el.textContent=text;el.title=text;}}
-  function buildTable(target,b,registry){
+  function buildTable(target,b){
     target.replaceChildren();target.style.setProperty('--pd-font',b.FontSize+'px');target.style.setProperty('--pd-row',b.RowHeight+'px');
-    if(!b.Parameters.length){target.append(element('p','pd-empty','尚未选择参数'));return;}
+    if(!b.Parameters.length){target.append(element('p','pd-empty','尚未选择参数'));return [];}
     const columns=[['参数名称 / 编码',b.NameWidth],['当前值',b.ValueWidth]];
     if(b.ShowUnit)columns.push(['单位',52]);if(b.ShowStatus)columns.push(['数据状态',96]);if(b.ShowTime)columns.push(['接收时间',110]);if(b.ShowTrend)columns.push(['趋势曲线',108]);
     target.style.gridTemplateColumns='repeat('+b.Columns+',minmax('+columns.reduce((sum,c)=>sum+c[1],0)+'px,1fr))';
-    const count=Math.ceil(b.Parameters.length/b.Columns);
+    const count=Math.ceil(b.Parameters.length/b.Columns),groups=[];
     for(let c=0;c<b.Columns;c++){
       const table=element('table','pd-table'),cg=element('colgroup'),thead=element('thead'),hr=element('tr'),tbody=element('tbody');
       table.setAttribute('aria-label',b.Name+'第'+(c+1)+'组参数');
       for(const [i,col] of columns.entries()){const colEl=element('col');colEl.style.width=col[1]+'px';cg.append(colEl);const th=element('th',i===1?'pd-number':'',col[0]);th.scope='col';hr.append(th);}
       thead.append(hr);table.append(cg,thead,tbody);
-      for(let row=0;row<count;row++){
-        const id=b.Parameters[b.Order==='row'?row*b.Columns+c:c*count+row];if(!id)continue;
-        const tr=element('tr'),name=element('td'),value=element('td','pd-number');tr.dataset.parameterId=id;
-        const entry={id,row:tr,name:element('div','pd-name'),code:element('div','pd-code'),value:element('div','pd-value')};name.append(entry.name,entry.code);value.append(entry.value);
-        if(b.ShowHex){entry.hex=element('div','pd-hex');value.append(entry.hex);}tr.append(name,value);
-        if(b.ShowUnit){entry.unit=element('td','pd-unit');tr.append(entry.unit);}if(b.ShowStatus){const cell=element('td');entry.status=element('span');cell.append(entry.status);tr.append(cell);}if(b.ShowTime){entry.time=element('td','pd-time');tr.append(entry.time);}
-        if(b.ShowTrend){
-          const cell=element('td');
-          entry.chart=element('canvas','pd-trend');entry.chart.width=192;entry.chart.height=48;
-          entry.chart.setAttribute('role','img');cell.append(entry.chart);tr.append(cell);
-        }
-        // A table cell's CSS height alone is only a minimum. Fixed inner viewports
-        // prevent long names, engineering values or hex text from expanding a row.
-        for(const cell of tr.children){
-          const content=element('div','pd-cell-content');
-          if(cell===entry.unit||cell===entry.time){
-            const text=element('span');content.append(text);
-            if(cell===entry.unit)entry.unit=text;else entry.time=text;
-          }else content.append(...cell.childNodes);
-          cell.append(content);
-        }
-        tbody.append(tr);registry.push(entry);updateCell(entry);
-      }
-      target.append(table);
+      const byRow=b.Order==='row',start=byRow?c:c*count,step=byRow?b.Columns:1;
+      const rows=Math.max(0,Math.min(count,Math.ceil((b.Parameters.length-start)/step)));
+      const top=spacer(columns.length),bottom=spacer(columns.length);
+      bottom.firstChild.style.height=rows*b.RowHeight+'px';
+      tbody.append(top,bottom);target.append(table);
+      groups.push({table,thead,tbody,top,bottom,start,step,rows,first:0,last:0,entries:new Map()});
     }
+    return groups;
+  }
+  function spacer(columns){
+    const row=element('tr','pd-spacer'),cell=element('td');cell.colSpan=columns;row.setAttribute('aria-hidden','true');row.append(cell);return row;
+  }
+  function makeRow(id,b){
+    const tr=element('tr'),name=element('td'),value=element('td','pd-number');tr.dataset.parameterId=id;
+    const entry={id,row:tr,name:element('div','pd-name'),code:element('div','pd-code'),value:element('div','pd-value')};name.append(entry.name,entry.code);value.append(entry.value);
+    if(b.ShowHex){entry.hex=element('div','pd-hex');value.append(entry.hex);}tr.append(name,value);
+    if(b.ShowUnit){entry.unit=element('td','pd-unit');tr.append(entry.unit);}if(b.ShowStatus){const cell=element('td');entry.status=element('span');cell.append(entry.status);tr.append(cell);}if(b.ShowTime){entry.time=element('td','pd-time');tr.append(entry.time);}
+    if(b.ShowTrend){
+      const cell=element('td');
+      entry.chart=element('canvas','pd-trend');entry.chart.width=192;entry.chart.height=48;
+      entry.chart.setAttribute('role','img');cell.append(entry.chart);tr.append(cell);
+    }
+    // A table cell's CSS height alone is only a minimum. Fixed inner viewports
+    // prevent long names, engineering values or hex text from expanding a row.
+    for(const cell of tr.children){
+      const content=element('div','pd-cell-content');
+      if(cell===entry.unit||cell===entry.time){
+        const text=element('span');content.append(text);
+        if(cell===entry.unit)entry.unit=text;else entry.time=text;
+      }else content.append(...cell.childNodes);
+      cell.append(content);
+    }
+    updateCell(entry);return entry;
   }
   function selectBox(id,event=null,preserve=false){return arranger.choose(id,event,preserve);}
   function boxElement(b,editable,registry){
@@ -229,13 +238,9 @@ window.ParameterDisplayUI = (() => {
       }
       el.addEventListener('pointerdown',event=>{if(!event.defaultPrevented&&event.button===0){selectBox(b.Id,event,true);if(event.ctrlKey||event.metaKey||event.shiftKey)event.preventDefault();}});
     }else head.append(element('div','pd-box-title',b.Name));
-    const body=element('div','pd-box-body'),grid=element('div','pd-table-grid');buildTable(grid,b,registry);body.append(grid);el.append(head,body);
+    const body=element('div','pd-box-body'),grid=element('div','pd-table-grid');
+    registry.set(b.Id,{b,body,groups:buildTable(grid,b)});body.append(grid);el.append(head,body);
     if(!editable)body.addEventListener('scroll',schedulePositionSave,{passive:true});
-    if(!editable&&typeof IntersectionObserver==='function'){
-      const rows=new Map(registry.map(entry=>[entry.row,entry]));
-      const observer=new IntersectionObserver(changes=>{if(!body.isConnected)return;for(const change of changes){const entry=rows.get(change.target);if(!entry)continue;entry.visible=change.isIntersecting;if(entry.visible)updateCell(entry);}},{root:body,rootMargin:'160px 0px'});
-      monitorObservers.add(observer);for(const entry of registry){entry.tracked=true;observer.observe(entry.row);}
-    }
     return el;
   }
   function startDrag(e,b,el,type){
@@ -251,17 +256,16 @@ window.ParameterDisplayUI = (() => {
   }
   function endDrag(e){if(!drag||drag.target!==e.currentTarget)return;try{e.currentTarget.releasePointerCapture(e.pointerId);}catch{}drag=null;setBusy();}
   function draw(canvas,screen,editable){
-    if(!editable){for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();}
-    const registry=editable?editorCells:cells;registry.clear();entriesByParameter.delete(registry);canvas.replaceChildren();
+    const registry=editable?editorCells:cells;registry.clear();canvas.replaceChildren();
     if(!screen)return;
-    for(const b of screen.Boxes){const entries=[];canvas.append(boxElement(b,editable,entries));registry.set(b.Id,entries);}
+    for(const b of screen.Boxes)canvas.append(boxElement(b,editable,registry));
     if(!screen.Boxes.length)canvas.append(element('p','pd-empty',editable?'点击“＋参数框”开始配置':'本画面暂无参数框，请在系统配置的“参数显示配置”中添加。'));
-    canvasSize(canvas,screen);if(editable)refreshSelection();
+    canvasSize(canvas,screen);updateVisibleRows();if(editable)refreshSelection();
   }
   function renderMonitor(refresh=true){
     if(!saved)return;const screen=activeScreen(),stamp=saved.Revision;
     if(stamp!==monitorStamp||monitorCatalog!==app.catalog||monitorScreen!==screen){loadPositions();rememberPosition(true);restoringPosition=true;monitorStamp=stamp;monitorCatalog=app.catalog;monitorScreen=screen;const tabs=$('pd-screen-tabs');tabs.replaceChildren();for(const s of saved.Screens){const button=element('button','pd-screen-button'+(s.Id===screen.Id?' active':''),s.Name);button.type='button';button.dataset.screenId=s.Id;button.setAttribute('aria-pressed',String(s.Id===screen.Id));button.addEventListener('click',()=>{rememberPosition(true);screenId=s.Id;try{localStorage.setItem(key(),s.Id);}catch{}monitorStamp='';renderMonitor();viewportSize();});tabs.append(button);}draw($('pd-monitor-canvas'),screen,false);restorePosition();refresh=true;}
-    if(refresh){for(const entries of cells.values())for(const entry of entries)if(!entry.tracked||entry.visible!==false)updateCell(entry);scheduleViewportSize();}
+    if(refresh){refreshVisibleValues();scheduleViewportSize();}
   }
   function renderEditor(){
     if(!draft)return;$('pd-edit-screen').replaceChildren(...draft.Screens.map(s=>new Option(s.Name,s.Id)));$('pd-edit-screen').value=editingId;$('pd-screen-name').value=currentScreen().Name;
@@ -312,7 +316,12 @@ window.ParameterDisplayUI = (() => {
     for(const [id,key] of fields)$(id).value=b[key];for(const [id,key] of flags)$(id).checked=b[key];$('pd-order').value=b.Order;renderPicked();updateRowHeightHint();
     config.querySelectorAll('[data-pd-pane]').forEach(p=>p.classList.toggle('hidden',p.dataset.pdPane!==property));config.querySelectorAll('[data-pd-property]').forEach(b=>b.classList.toggle('primary',b.dataset.pdProperty===property));
   }
-  function refreshBox(){const b=currentBox();if(!b)return;updateRowHeightHint();const el=[...$('pd-editor-canvas').children].find(el=>el.dataset.boxId===b.Id);if(!el)return;const entries=[];buildTable(el.querySelector('.pd-table-grid'),b,entries);editorCells.set(b.Id,entries);entriesByParameter.delete(editorCells);}
+  function refreshBox(){
+    const b=currentBox();if(!b)return;updateRowHeightHint();const table=editorCells.get(b.Id);if(!table)return;
+    const top=table.body.scrollTop,left=table.body.scrollLeft;
+    table.groups=buildTable(table.body.firstElementChild,b);
+    table.body.scrollTop=top;table.body.scrollLeft=left;updateVisibleRows();
+  }
   function mutate(action,redraw=false){if(!draft||busy)return;action();mark();if(redraw)renderEditor();}
   function copyBox(){
     const box=currentBox();if(!box||busy||drag)return;
@@ -356,39 +365,128 @@ window.ParameterDisplayUI = (() => {
   });
   function setBusy(){for(const control of config.querySelectorAll('button,input,select'))control.disabled=busy;copyButton.disabled=busy||!currentBox();pasteButton.disabled=busy||!currentScreen()||!window.LayoutClipboard.has('parameter-box');arranger.sync();}
   $('pd-reload').addEventListener('click',async()=>{if(busy||(dirty&&!confirm('放弃本页未保存的修改，并重新载入？')))return;try{await load();toast('已载入保存的显示配置');}catch(e){$('pd-error').textContent=e.message;}});
-  function applyReadings(rows){
-    for(const row of rows)latestRows.set(row.id,row);
-    if(document.hidden)return;
-    const registry=app.view==='parameters'?cells:app.view==='parameter-displays'?editorCells:null;
-    if(!registry)return;
-    let index=entriesByParameter.get(registry);
-    if(!index){
-      index=new Map();
-      for(const entries of registry.values())for(const entry of entries){
-        let duplicates=index.get(entry.id);
-        if(!duplicates)index.set(entry.id,duplicates=[]);
-        duplicates.push(entry);
+  let visibleEntries=[],requestedRows=new Map(),viewportBatches=[],viewportTimer=0,viewportRequest=null,viewportUnavailable=false,lastViewportFetch=-Infinity;
+  const seededTrends=new Set(), VIEWPORT_BATCH=128, REFRESH_MS=160, OVERSCAN=3;
+
+  function refreshVisibleValues(){if(!document.hidden)for(const entry of visibleEntries)updateCell(entry);}
+  function scheduleVisibleRows(){
+    if(!rowFrame)rowFrame=requestAnimationFrame(()=>{rowFrame=0;updateVisibleRows();});
+  }
+  function updateVisibleRows(){
+    const viewing=app.view==='parameters',editing=app.view==='parameter-displays';
+    const visible=[],windows=[];
+    if(!document.hidden&&(viewing||editing)){
+      const viewport=$(viewing?'pd-monitor-viewport':'pd-editor-viewport').getBoundingClientRect();
+      const registry=viewing?cells:editorCells;
+      for(const {b,body,groups} of registry.values()){
+        const rect=body.getBoundingClientRect();
+        const top=Math.max(0,viewport.top,rect.top),bottom=Math.min(innerHeight,viewport.bottom,rect.bottom);
+        const left=Math.max(0,viewport.left,rect.left),right=Math.min(innerWidth,viewport.right,rect.right);
+        for(const group of groups){
+          let first=0,last=0;
+          if(bottom>top&&right>left&&group.rows){
+            const bounds=group.table.getBoundingClientRect();
+            if(bounds.right>left&&bounds.left<right){
+              const header=group.thead.getBoundingClientRect().bottom;
+              first=Math.max(0,Math.min(group.rows,Math.floor((top-header)/b.RowHeight)-OVERSCAN));
+              last=Math.max(first,Math.min(group.rows,Math.ceil((bottom-header)/b.RowHeight)+OVERSCAN));
+            }
+          }
+          windows.push({b,group,first,last});
+        }
       }
-      entriesByParameter.set(registry,index);
     }
-    for(const row of rows)for(const entry of index.get(row.id)||[])
-      if(!entry.tracked||entry.visible!==false)updateCell(entry);
+    // Read all viewport geometry before changing the tables.
+    for(const {b,group,first,last} of windows){
+      if(first!==group.first||last!==group.last){
+        const entries=new Map(),nodes=[];
+        for(let i=first;i<last;i++){
+          const entry=group.entries.get(i)||makeRow(b.Parameters[group.start+i*group.step],b);
+          entries.set(i,entry);nodes.push(entry.row);
+        }
+        group.top.firstChild.style.height=first*b.RowHeight+'px';
+        group.bottom.firstChild.style.height=(group.rows-last)*b.RowHeight+'px';
+        group.tbody.replaceChildren(group.top,...nodes,group.bottom);
+        Object.assign(group,{first,last,entries});
+      }
+      for(const entry of group.entries.values())visible.push(entry);
+    }
+    visibleEntries=visible;
+    const ids=new Map();
+    for(const entry of visible)ids.set(entry.id,!!entry.chart||ids.get(entry.id)===true);
+    if(ids.size===requestedRows.size&&[...ids].every(([id,chart])=>requestedRows.get(id)===chart))return;
+    requestedRows=ids;
+    for(const id of latestRows.keys())if(!ids.has(id))latestRows.delete(id);
+    for(const id of seededTrends)if(!ids.get(id)){seededTrends.delete(id);trends.delete(id);}
+    queueViewport(0);
+  }
+  function queueViewport(delay){
+    clearTimeout(viewportTimer);
+    if(app.user&&requestedRows.size&&!viewportRequest&&!document.hidden)
+      viewportTimer=setTimeout(pollViewport,Math.max(delay,80-(performance.now()-lastViewportFetch)));
+  }
+  async function pollViewport(){
+    const user=app.user,requestRows=requestedRows;
+    if(!user||!requestRows.size||document.hidden||viewportRequest)return;
+    const start=performance.now(),token={};viewportRequest=token;lastViewportFetch=start;
+    const batches=[],selected=[...requestRows];
+    for(let i=0;i<selected.length;i+=VIEWPORT_BATCH){
+      const entries=selected.slice(i,i+VIEWPORT_BATCH),previous=viewportBatches[batches.length];
+      const ids=entries.map(entry=>entry[0]),chartIds=entries.filter(entry=>entry[1]).map(entry=>entry[0]);
+      const seed=chartIds.filter(id=>!seededTrends.has(id)||!previous?.trends.has(id));
+      batches.push({ids,trends:chartIds,seed,cursor:previous?.cursor});
+    }
+    try{
+      const results=await Promise.all(batches.map(body=>api('parameter-displays/viewport',body)));
+      if(viewportRequest!==token||app.user!==user)return;
+      viewportUnavailable=false;
+      viewportBatches=results.map((result,i)=>{
+        const batch=batches[i];
+        for(const row of result.rows)if(requestedRows.has(row.id))latestRows.set(row.id,row);
+        for(const id of batch.trends)if(requestedRows.get(id)){
+          if(result.trendReset||batch.seed.includes(id))trends.delete(id);
+          seededTrends.add(id);
+        }
+        TrendSeries.apply(trends,result.trendUpdates.filter(item=>requestedRows.get(item.id)),false);
+        return {cursor:result.trendCursor,trends:new Set(batch.trends)};
+      });
+      refreshVisibleValues();
+    }catch{
+      if(viewportRequest===token){viewportUnavailable=true;refreshVisibleValues();}
+    }finally{
+      if(viewportRequest===token){
+        viewportRequest=null;
+        queueViewport(requestRows===requestedRows?Math.max(20,REFRESH_MS-(performance.now()-start)):0);
+      }
+    }
   }
   function render(force=false){
     const rows=app.state?.rows;
-    const refresh=force||rows!==lastRows||app.connected!==lastConnected;
+    const directRows=rows!==lastRows&&rows?.length;
+    const refresh=force||directRows||app.connected!==lastConnected;
     lastConnected=app.connected;
-    if(rows!==lastRows){lastRows=rows;latestRows=new Map((rows||[]).map(r=>[r.id,r]));}
+    lastRows=rows;
+    if(directRows)for(const row of rows)if(requestedRows.has(row.id))latestRows.set(row.id,row);
     if(app.view==='parameters')renderMonitor(refresh);
     if(app.view==='parameter-displays'){
       if(!editorStamp||editorCatalog!==app.catalog)renderEditor();
-      if(refresh)for(const entries of editorCells.values())for(const entry of entries)updateCell(entry);
+      if(refresh)refreshVisibleValues();
     }poll();
   }
-  function activate(view){if(view==='parameters'){renderMonitor();restorePosition();}if(view==='parameter-displays')renderEditor();scheduleViewportSize();}
-  function reset(){rememberPosition(true);persistPositions();for(const observer of monitorObservers)observer.disconnect();monitorObservers.clear();if(viewportFrame)cancelAnimationFrame(viewportFrame);if(positionFrame)cancelAnimationFrame(positionFrame);if(restoreFrame)cancelAnimationFrame(restoreFrame);viewportFrame=positionFrame=restoreFrame=0;restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows=new Map();trends.clear();epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;cells.clear();editorCells.clear();entriesByParameter.delete(cells);entriesByParameter.delete(editorCells);$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();}
+  function activate(view){if(view==='parameters'){renderMonitor();restorePosition();}if(view==='parameter-displays')renderEditor();updateVisibleRows();scheduleViewportSize();}
+  function reset(){
+    rememberPosition(true);persistPositions();
+    for(const frame of [viewportFrame,positionFrame,restoreFrame,rowFrame])if(frame)cancelAnimationFrame(frame);
+    viewportFrame=positionFrame=restoreFrame=rowFrame=0;
+    clearTimeout(viewportTimer);viewportRequest=null;viewportBatches=[];requestedRows.clear();seededTrends.clear();visibleEntries=[];viewportUnavailable=false;lastViewportFetch=-Infinity;
+    restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows.clear();trends.clear();
+    epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;
+    cells.clear();editorCells.clear();$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();
+  }
   window.addEventListener('resize',scheduleViewportSize);
+  window.addEventListener('scroll',scheduleVisibleRows,{capture:true,passive:true});
+  document.addEventListener('visibilitychange',updateVisibleRows);
   window.addEventListener('beforeunload',event=>{rememberPosition(true);persistPositions();if(app.user&&dirty){event.preventDefault();event.returnValue='';}});
   window.addEventListener('pagehide',()=>{rememberPosition(true);persistPositions();});
-  return{load,render,applyReadings,applyTrends:(updates,reset)=>TrendSeries.apply(trends,updates,reset),activate,reset,rememberPosition};
+  return{load,render,activate,reset,rememberPosition};
 })();

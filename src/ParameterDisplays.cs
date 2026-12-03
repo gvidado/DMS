@@ -54,6 +54,15 @@ namespace TelemetryMonitor
     }
     public sealed partial class Auth
     {
+        internal string DisplayConfigurationRevision(Session session)
+        {
+            lock (Gate)
+            {
+                var layout = User(session).DisplayLayout;
+                return layout == null ? "initial" : layout.Revision;
+            }
+        }
+
         public ParameterDisplayConfiguration DisplayConfiguration(Session session, List<Parameter> catalog)
         {
             lock (Gate)
@@ -86,8 +95,24 @@ namespace TelemetryMonitor
     {
         private bool HandleParameterDisplays(HttpListenerContext ctx, Session session)
         {
+            if (ctx.Request.Url.AbsolutePath == "/api/parameter-displays/viewport" && ctx.Request.HttpMethod == "POST")
+            {
+                var request = JsonFile.Decode<ParameterViewportRequest>(JsonFile.Encode(Body(ctx.Request, 1024 * 1024)));
+                if (request == null || request.ids == null || request.ids.Length > 128 ||
+                    (request.trends != null && request.trends.Length > 128) || (request.seed != null && request.seed.Length > 128))
+                    throw new ArgumentException("每批最多读取128个参数");
+                var selection = auth.ResolveDisplaySelection(session, liveMonitor.Catalog);
+                Json(ctx.Response, liveMonitor.ParameterViewportSnapshot(selection, request), 200);
+                return true;
+            }
             if (ctx.Request.Url.AbsolutePath != "/api/parameter-displays") return false;
-            if (ctx.Request.HttpMethod == "GET") Json(ctx.Response, auth.DisplayConfiguration(session, monitor.Catalog), 200);
+            if (ctx.Request.HttpMethod == "GET")
+            {
+                string revision = Query(ctx.Request, "revision");
+                if (!String.IsNullOrEmpty(revision) && revision == auth.DisplayConfigurationRevision(session))
+                    Json(ctx.Response, new { Revision = revision }, 200);
+                else Json(ctx.Response, auth.DisplayConfiguration(session, monitor.Catalog), 200);
+            }
             else
             {
                 var body = Body(ctx.Request, 8 * 1024 * 1024); object input;

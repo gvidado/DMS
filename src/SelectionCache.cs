@@ -9,7 +9,7 @@ namespace TelemetryMonitor
         internal Account Account;
         internal List<string> Selected, Resolved;
         internal ParameterDisplayConfiguration Layout;
-        internal HashSet<string> TrendIds;
+        internal HashSet<string> SelectedIds, TrendIds;
         internal string TrendRevision;
     }
     public sealed partial class Auth
@@ -57,7 +57,7 @@ namespace TelemetryMonitor
             }
             var trendIds = new HashSet<string>(EnabledTrendParameters(account.DisplayLayout).Where(seen.Contains));
             cached = new DisplaySelectionCache { Account = account, Selected = account.Selected,
-                Layout = account.DisplayLayout, Resolved = result, TrendIds = trendIds, TrendRevision = Guid.NewGuid().ToString("N") };
+                Layout = account.DisplayLayout, Resolved = result, SelectedIds = seen, TrendIds = trendIds, TrendRevision = Guid.NewGuid().ToString("N") };
             selectionCache[account.Username] = cached;
             return cached;
         }

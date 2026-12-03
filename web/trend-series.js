@@ -1,5 +1,5 @@
 'use strict';
-// Used by the event worker for new-tab snapshots and by each page for drawing.
+// Fixed-size browser buffer for the live charts in the current viewport.
 class TrendSeries {
   static capacity = 1000;
 
@@ -18,7 +18,6 @@ class TrendSeries {
   }
 
   at(index){return this.values[(this.next+TrendSeries.capacity-this.count+index)%TrendSeries.capacity];}
-  snapshot(){return Array.from({length:this.count},(_,i)=>this.at(i));}
 
   summary(pixelColumns){
     const count=this.count,columns=Math.min(count,pixelColumns);
@@ -52,7 +51,4 @@ class TrendSeries {
     }
   }
 
-  static seed(series){
-    return Array.from(series,([id,buffer])=>({id,replace:true,values:buffer.snapshot()}));
-  }
 }

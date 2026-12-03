@@ -558,11 +558,8 @@ namespace TelemetryMonitor
                 {
                     RefreshDisplayTrendSelection();
                     trendUpdates = new List<DisplayTrendUpdate>();
-                    string prefix = trendInstance + ":" + generation + ":" + revision + ":" + trendSelection.TrendRevision + ":";
                     string prior = cursor == null ? trendAfter : cursor.TrendCursor;
-                    trendReset = prior == null || !prior.StartsWith(prefix, StringComparison.Ordinal) ||
-                        !Int64.TryParse(prior.Substring(prefix.Length), out trendRevision) || trendRevision < 0 || trendRevision > liveReadingRevision;
-                    trendCursor = prefix + liveReadingRevision;
+                    trendCursor = DisplayTrendCursor(trendSelection, prior, out trendRevision, out trendReset);
                 }
                 bool partial = !trendReset && cursor != null && cursor.Selection != null && cursor.Generation == generation &&
                     Object.ReferenceEquals(cursor.Configuration, Config) && cursor.DecoderRevision == revision && cursor.Mode == mode &&
@@ -573,13 +570,12 @@ namespace TelemetryMonitor
                     string id = selected[i];
                     Reading value;
                     bool received = Values.TryGetValue(id, out value);
-                    string status = received ? (mode == "stopped" ? "已停止" : DisplayReadingStatus(value, dataNow, now)) :
-                        (Demo || (NativeDecoder ? ReadyFor(id) : Config.MappingConfirmed) ? "待接收" : "待核实");
+                    string status = LiveStatus(id, value, mode == "stopped", dataNow, now);
                     if (partial && cursor.Status[i] == status && (!received || value.DisplayRevision <= cursor.Revision)) continue;
                     if (cursor != null) cursor.Status[i] = status;
                     if (!received)
                     {
-                        rows.Add(new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = status, time = "—" });
+                        rows.Add(LiveRow(id, value, status));
                         continue;
                     }
                     if (trendSelection != null && trendSelection.TrendIds.Contains(id) &&
@@ -588,8 +584,7 @@ namespace TelemetryMonitor
                         var trend = ReadDisplayTrend(value, trendRevision, trendReset);
                         if (trend != null) trendUpdates.Add(trend);
                     }
-                    rows.Add(new LiveSnapshotRow { id = id, value = value.Value, raw = value.Raw,
-                        hexSource = value.HexSource, status = status, ReceivedAt = value.Time, sequence = value.Sequence });
+                    rows.Add(LiveRow(id, value, status));
                 }
                 if (cursor != null)
                 {
@@ -621,6 +616,19 @@ namespace TelemetryMonitor
             }
             FormatSnapshotTimes(rows);
             return snapshot;
+        }
+
+        private string LiveStatus(string id, Reading value, bool stopped, double dataNow, DateTime now)
+        {
+            return value != null ? (stopped ? "已停止" : DisplayReadingStatus(value, dataNow, now)) :
+                (Demo || (NativeDecoder ? ReadyFor(id) : Config.MappingConfirmed) ? "待接收" : "待核实");
+        }
+
+        private static LiveSnapshotRow LiveRow(string id, Reading value, string status)
+        {
+            if (value == null) return new LiveSnapshotRow { id = id, value = "—", raw = "", hexSource = "", status = status, time = "—" };
+            return new LiveSnapshotRow { id = id, value = value.Value, raw = value.Raw, hexSource = value.HexSource,
+                status = status, ReceivedAt = value.Time, sequence = value.Sequence };
         }
 
         private static void FormatSnapshotTimes(IEnumerable<LiveSnapshotRow> rows)

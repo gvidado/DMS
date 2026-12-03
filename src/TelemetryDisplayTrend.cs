@@ -3,6 +3,12 @@ using System.Collections.Generic;
 
 namespace TelemetryMonitor
 {
+    internal sealed class ParameterViewportRequest
+    {
+        public string[] ids, trends, seed;
+        public string cursor;
+    }
+
     // Samples are appended in reception order under Monitor.Gate. Revisions allow
     // both the event stream and HTTP polling to resume from the last delivered sample.
     internal sealed class DisplayTrendBuffer
@@ -114,6 +120,50 @@ namespace TelemetryMonitor
             bool replace = reset || reading.TrendSourceRevision > after;
             if (series != null) return series.Read(reading.Id, after, replace);
             return replace && !reset ? new DisplayTrendUpdate { id = reading.Id, replace = true, values = Array.Empty<double>() } : null;
+        }
+
+        private string DisplayTrendCursor(DisplaySelectionCache selection, string prior, out long after, out bool reset)
+        {
+            string prefix = trendInstance + ":" + generation + ":" + DecoderRevision + ":" + selection.TrendRevision + ":";
+            after = 0;
+            reset = prior == null || !prior.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Int64.TryParse(prior.Substring(prefix.Length), out after) || after < 0 || after > liveReadingRevision;
+            return prefix + liveReadingRevision;
+        }
+
+        internal object ParameterViewportSnapshot(DisplaySelectionCache selection, ParameterViewportRequest request)
+        {
+            var chartIds = new HashSet<string>(request.trends ?? Array.Empty<string>());
+            var seedIds = new HashSet<string>(request.seed ?? Array.Empty<string>());
+            var rows = new List<LiveSnapshotRow>();
+            var trends = new List<DisplayTrendUpdate>();
+            string trendCursor;
+            bool trendReset;
+            lock (Gate)
+            {
+                EnsureRuntimeIndexes();
+                RefreshDisplayTrendSelection();
+                long after;
+                trendCursor = DisplayTrendCursor(selection, request.cursor, out after, out trendReset);
+                double dataNow = HistorySeconds();
+                DateTime now = DateTime.UtcNow;
+                bool stopped = !Demo && !Listening;
+                var seen = new HashSet<string>();
+                foreach (string id in request.ids)
+                {
+                    if (!selection.SelectedIds.Contains(id) || !seen.Add(id)) continue;
+                    Reading value;
+                    Values.TryGetValue(id, out value);
+                    rows.Add(LiveRow(id, value, LiveStatus(id, value, stopped, dataNow, now)));
+                    if (!chartIds.Contains(id) || !selection.TrendIds.Contains(id)) continue;
+                    bool seed = trendReset || seedIds.Contains(id);
+                    if (value == null || (!seed && value.DisplayRevision <= after)) continue;
+                    var trend = ReadDisplayTrend(value, after, seed);
+                    if (trend != null) trends.Add(trend);
+                }
+            }
+            FormatSnapshotTimes(rows);
+            return new { rows, trendUpdates = trends, trendCursor, trendReset };
         }
     }
 }
