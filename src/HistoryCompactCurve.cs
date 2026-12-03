@@ -1,12 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
 
 namespace TelemetryMonitor
 {
-    // A compact frame is an array of [value, kind, quality] cells. Find the
-    // selected cells in the UTF-8 payload and deserialize only those cells.
+    // Scan the UTF-8 frame without creating objects for unselected fields.
     internal sealed class CompactCurveFrame
     {
         private readonly byte[] json;
@@ -20,7 +18,7 @@ namespace TelemetryMonitor
             if (Next() != '[') throw new FormatException("历史参数帧格式无效");
         }
 
-        internal string[] Read(int target)
+        internal string[] Read(int target, bool valueOnly = false)
         {
             while (!finished && index <= target)
             {
@@ -44,10 +42,52 @@ namespace TelemetryMonitor
                 int separator = Next();
                 if (separator == ']') finished = true;
                 else if (separator != ',') throw new FormatException("历史参数帧分隔符无效");
-                if (index++ == target) return token == '[' ? HistoryJson.Decode<string[]>(Encoding.UTF8.GetString(json, start, length)) : null;
+                if (index++ == target) return token == '[' ? DecodeCell(start, length, valueOnly) : null;
             }
             return null;
         }
+
+        private string[] DecodeCell(int start, int length, bool valueOnly)
+        {
+            int cursor=start+1,end=start+length;
+            string value,kind,quality;
+            if(TryPlainString(ref cursor,end,out value))
+            {
+                if(valueOnly)return new[]{value,null,null};
+                if(Comma(ref cursor,end)&&TryPlainString(ref cursor,end,out kind)&&
+                    Comma(ref cursor,end)&&TryPlainString(ref cursor,end,out quality))
+                    return new[]{value,kind,quality};
+            }
+            return HistoryJson.Decode<string[]>(Encoding.UTF8.GetString(json,start,length));
+        }
+
+        private bool TryPlainString(ref int cursor,int end,out string value)
+        {
+            value=null;
+            while(cursor<end&&Whitespace(json[cursor]))cursor++;
+            if(cursor>=end||json[cursor++]!='"')return false;
+            int start=cursor;
+            while(cursor<end)
+            {
+                byte item=json[cursor++];
+                if(item=='\\')return false;
+                if(item=='"')
+                {
+                    value=Encoding.UTF8.GetString(json,start,cursor-start-1);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool Comma(ref int cursor,int end)
+        {
+            while(cursor<end&&Whitespace(json[cursor]))cursor++;
+            return cursor<end&&json[cursor++]==',';
+        }
+
+        private static bool Whitespace(byte item)
+        { return item==' '||item=='\t'||item=='\r'||item=='\n'; }
 
         private void SkipString()
         {
@@ -65,7 +105,7 @@ namespace TelemetryMonitor
             while (position < json.Length)
             {
                 byte item = json[position];
-                if (item != ' ' && item != '\t' && item != '\r' && item != '\n') break;
+                if (!Whitespace(item)) break;
                 position++;
             }
         }
@@ -117,16 +157,20 @@ namespace TelemetryMonitor
         private static void ProjectCurveFrame(byte[] packed, CurveLayout layout, HistorySelection quality, long ticks,
             Dictionary<int, HistoryCurveSample> samples)
         {
-            int offset = packed.Length > 0 && packed[0] == 0 ? 1 : 0;
-            byte[] json = offset == 0 ? Unpack(packed) : packed;
-            var reader = layout.ReadWholeFrame ? null : new CompactCurveFrame(json, offset);
-            var cells = reader == null ? HistoryJson.Decode<string[][]>(Encoding.UTF8.GetString(json, offset, json.Length - offset)) : null;
+            var reader = layout.ReadWholeFrame ? null : OpenCompactFrame(packed);
+            var cells = reader == null ? Decode<string[][]>(packed) : null;
             foreach (var column in layout.Columns)
             {
                 var cell = reader != null ? reader.Read(column.Index) : column.Index < cells.Length ? cells[column.Index] : null;
                 if (cell == null || !Includes(quality, cell[2])) continue;
                 samples[column.Axis] = HistoryCurveSample.Create(ticks, cell[0], cell[1], cell[2]);
             }
+        }
+
+        private static CompactCurveFrame OpenCompactFrame(byte[] packed)
+        {
+            return packed.Length > 0 && packed[0] == 0 ? new CompactCurveFrame(packed, 1) :
+                new CompactCurveFrame(Unpack(packed), 0);
         }
 
         internal void VisitCurveFrames(string root, HistoryStorageConfiguration settings, HistoryQuery query,
@@ -140,35 +184,15 @@ namespace TelemetryMonitor
                 var layouts = ReadLayouts(database);
                 var mapping = CurveLayouts(layouts, query, axes);
                 if (mapping.Count == 0) return;
-                string sql = "SELECT id,ticks,layout,pg_catalog.encode(data,'base64') AS data FROM " + Schema +
-                    "parameters WHERE ticks BETWEEN $1 AND $2 AND (ticks,id) > ($3,$4)";
-                string lower = SqlNumber(TimeBound(query.Start));
-                var arguments = new List<string> { lower, SqlNumber(TimeBound(query.End)), lower, "0" };
-                if (mapping.Count < layouts.Count)
-                {
-                    arguments.Add("{" + String.Join(",", mapping.Keys.Select(SqlNumber)) + "}");
-                    sql += " AND layout=ANY($5::bigint[])";
-                }
-                const int batchSize = 256;
-                sql += " ORDER BY ticks,id LIMIT " + SqlNumber(batchSize);
-                var args = arguments.ToArray();
                 var quality = query.Selection("quality");
                 var samples = new Dictionary<int, HistoryCurveSample>();
-                while (true)
+                foreach (var frame in ParameterFrames(database, query, new CompactHistoryCursor(),
+                    mapping.Keys, layouts.Count, null, 512))
                 {
                     check();
-                    var records = database.Query(sql, args);
-                    foreach (var row in records)
-                    {
-                        check();
-                        args[2] = row["ticks"];
-                        args[3] = row["id"];
-                        long ticks = Number(row, "ticks");
-                        samples.Clear();
-                        ProjectCurveFrame(Convert.FromBase64String(row["data"]), mapping[Number(row, "layout")], quality, ticks, samples);
-                        visit(ticks, samples);
-                    }
-                    if (records.Count < batchSize) return;
+                    samples.Clear();
+                    ProjectCurveFrame(frame.Data, mapping[frame.Layout], quality, frame.Ticks, samples);
+                    visit(frame.Ticks, samples);
                 }
             }
         }

@@ -38,7 +38,12 @@ namespace TelemetryMonitor
             }
             var result=HistoryTimeMetadata();
             result["type"]=query.Type;
-            result["rows"]=page.Select(hit=>hit.Row).ToArray();
+            if(query.CompactRows)
+            {
+                result["rowFormat"]="cells";
+                result["rows"]=page.Select(hit=>hit.Cells).ToArray();
+            }
+            else result["rows"]=page.Select(hit=>hit.Row).ToArray();
             result["cursor"]=next;
             result["hasMore"]=next.Length>0;
             result["columns"]=columns.Values.OrderBy(field=>field.code,StringComparer.Ordinal).ToArray();

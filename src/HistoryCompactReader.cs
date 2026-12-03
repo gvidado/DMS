@@ -70,6 +70,16 @@ namespace TelemetryMonitor
                 catch { healthy = false; throw; }
             }
 
+            internal List<CompactDatabaseFrame> QueryFrames(string sql, params string[] arguments)
+            {
+                try
+                {
+                    long statement=HistoryPostgresClient.Deadline(15);
+                    return database.QueryFrames(sql,Deadline==0?statement:Math.Min(Deadline,statement),arguments);
+                }
+                catch { healthy = false; throw; }
+            }
+
             internal bool HasTables()
             {
                 if (!ready) ready = Query(TableAvailabilitySql)[0]["ready"] == "t";

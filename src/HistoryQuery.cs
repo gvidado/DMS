@@ -24,7 +24,7 @@ namespace TelemetryMonitor
     {
         internal string Type="samples",Start="",End="",Experiment="",Source="",Destination="",Direction="",Namespace="",Parameter="",Packet="",Command="",Status="",Session="",TimeBasis="",Quality="",Cursor="";
         internal int Size=100,ColumnOffset,ColumnSize;
-        internal bool AllTime,Legacy;
+        internal bool AllTime,Legacy,CompactRows;
         private readonly Dictionary<string,HistorySelection> selections=new Dictionary<string,HistorySelection>();
         internal HistoryQuery Copy(){return new HistoryQuery{Type=Type,Start=Start,End=End,Experiment=Experiment,Source=Source,Destination=Destination,Direction=Direction,Namespace=Namespace,Parameter=Parameter,Packet=Packet,Command=Command,Status=Status,Session=Session,TimeBasis=TimeBasis,Quality=Quality,Cursor=Cursor,Size=Size,AllTime=AllTime,Legacy=Legacy};}
         internal string Fingerprint(){return HistoryText.Hash(HistoryJson.Encode(new{Type,Start,End,AllTime,Experiment,Source,Destination,Direction,Namespace,Parameter,Packet,Command,Status,Session,TimeBasis,Quality,Clock="SERVER_OBSERVATION_V107",Order="ASC"}));}
@@ -72,7 +72,11 @@ namespace TelemetryMonitor
             }
             Experiment=Check("experiment",Experiment,80,kind:"uuid");Session=Check("session",Session,80,kind:"uuid");Source=Check("source",Source,80,kind:"ip");Destination=Check("destination",Destination,80,kind:"ip");
             Namespace=Check("namespace",Namespace,10,new[]{"TM","TME","TMB"});Direction=Check("direction",Direction,40,new[]{"RECEIVE","RECEIVE_CAPTURE","SEND_CAPTURE","SEND_ATTEMPT"});
-            Parameter=Check("parameter",Parameter,200);Packet=Check("packet",Packet,200);Command=Check("command",Command,100);Status=Check("status",Status,100);TimeBasis=Check("timeBasis",TimeBasis,64);Quality=Check("quality",Quality,100);Size=Math.Max(1,Math.Min(500,Size));
+            Parameter=Check("parameter",Parameter,200);Packet=Check("packet",Packet,200);Command=Check("command",Command,100);Status=Check("status",Status,100);TimeBasis=Check("timeBasis",TimeBasis,64);Quality=Check("quality",Quality,100);
+            bool compactWide=Type=="wide"&&!Legacy;
+            Size=Math.Max(1,Math.Min(compactWide?10000:500,Size));
+            CompactRows=CompactRows&&compactWide;
+            if(compactWide&&ColumnSize<=0&&(CompactRows||Size>500))ColumnSize=32;
         }
     }
     internal sealed partial class HistoryStorage

@@ -42,6 +42,12 @@ window.HistoryUI=(()=>{
           <button id="history-cancel-query" class="button hidden" type="button">取消等待</button>
           <button id="history-reset" class="button" type="button">重置筛选</button>
           <button id="history-options-refresh" class="button" type="button">刷新选项</button>
+          <label id="history-page-size-field" class="history-page-size">每页条数
+            <select id="history-page-size">
+              <option value="100">100 条</option><option value="1000">1000 条</option>
+              <option value="2000">2000 条</option><option value="5000">5000 条</option><option value="10000">10000 条</option>
+            </select>
+          </label>
           <button id="history-export" class="button" type="button">导出参数历史Excel</button>
           <span id="history-query-summary" class="muted small-text"></span>
         </div>
@@ -106,6 +112,8 @@ window.HistoryUI=(()=>{
 
   let type='wide',settings=null,page=1,cursor='',next='',previous=[],generation=0,optionsGeneration=0,optionsError=false;
   const columnSize=32;
+  const ROW_HEIGHT=36, ROW_BUFFER=6;
+  let virtualPage=null,renderFrame=0;
   let columnOffset=0,columnTotal=0,visibleColumns=0,optionsDue=0,optionsRequest=null,detailRequest=null;
   let loading=false,exporting=false,configBusy=false,statusBusy=false,timeEdited=false,controller=null,utcAt=Date.now(),clockAt=performance.now();
   function updateClock(info){
@@ -118,6 +126,7 @@ window.HistoryUI=(()=>{
   function clearPage(){
     controller?.abort();controller=null;generation++;loading=false;cursor=next='';page=1;previous=[];columnOffset=columnTotal=visibleColumns=0;
     h('history-query-summary').textContent='';h('history-query-error').textContent='';
+    virtualPage=null;h('history-list').classList.remove('history-windowed');h('history-list').scrollTop=0;
     h('history-table-head').replaceChildren();h('history-table-rows').replaceChildren();h('history-page-label').textContent='';
   }
   function setInputs(){
@@ -136,6 +145,7 @@ window.HistoryUI=(()=>{
     setInputs();curve.setVisible(isCurve);
     h('history-cancel-query').classList.toggle('hidden',!loading||isCurve);
     h('history-columns').classList.toggle('hidden',type!=='wide'||columnTotal<=columnSize);
+    h('history-page-size-field').classList.toggle('hidden',type!=='wide');
     h('history-column-prev').disabled=loading||columnOffset===0;
     h('history-column-next').disabled=loading||columnOffset+visibleColumns>=columnTotal;
     h('history-search').disabled=loading;h('history-prev').disabled=loading||previous.length===0;
@@ -197,34 +207,67 @@ window.HistoryUI=(()=>{
     }catch(error){h('history-storage-error').textContent=error.message;}
     finally{statusBusy=false;}
   }
-  function render(result){
-    const cells=type==='wide'?[['time','时间'],['packet','SPP 包'],...(result.columns||[]).map(column=>[column.key,column.label])]:
-      type==='packets'?packetColumns:commandColumns;
-    const withDetail=type!=='wide',head=element('tr'),append=document.createDocumentFragment();
-    for(const [key,title] of cells)head.append(element('th',key==='time'?'history-time-cell':'',title));
-    if(withDetail)head.append(element('th','','操作'));
-    h('history-table-head').replaceChildren(head);
-    for(const row of result.rows){
-      const tr=element('tr');tr.dataset.historyId=row.id;
-      for(const [key] of cells){
-        const raw=row[key]??row.values?.[key]?.value;
+  function renderRow(row,cells,compact,withDetail,index){
+      const tr=element('tr');
+      if(row.id)tr.dataset.historyId=row.id;
+      if(index!=null)tr.setAttribute('aria-rowindex',String(index+2));
+      for(let i=0;i<cells.length;i++){
+        const key=cells[i][0],raw=compact?row[i]:row[key]??row.values?.[key]?.value;
         let shown=raw??'—';
         if(key==='time')shown=time(raw);
         else if(Array.isArray(raw))shown=raw.join('、');
         else if(key==='status'||key==='evidence')shown=labels[raw]??shown;
-        tr.append(element('td',key==='time'?'history-time-cell mono small-text':'small-text',String(shown)));
+        const cell=element('td',key==='time'?'history-time-cell mono small-text':'small-text',String(shown));
+        if(index!=null)cell.title=String(shown);
+        tr.append(cell);
       }
       if(withDetail){
         const td=element('td'),button=element('button','text-button','查看详情');button.type='button';
         button.addEventListener('click',()=>showDetail(row.id));td.append(button);tr.append(td);
       }
-      append.append(tr);
-    }
+      return tr;
+  }
+  function spacer(height,columns){
+    const row=element('tr','history-spacer'),cell=element('td');cell.colSpan=columns;cell.style.height=height+'px';
+    row.setAttribute('aria-hidden','true');row.append(cell);return row;
+  }
+  function drawWindow(){
+    if(!virtualPage)return;
+    const {rows,cells,compact}=virtualPage,list=h('history-list');
+    const top=Math.max(0,list.scrollTop-h('history-table-head').offsetHeight);
+    const first=Math.max(0,Math.floor(top/ROW_HEIGHT)-ROW_BUFFER);
+    const last=Math.min(rows.length,Math.ceil((top+list.clientHeight)/ROW_HEIGHT)+ROW_BUFFER);
+    if(first===virtualPage.first&&last===virtualPage.last)return;
+    virtualPage.first=first;virtualPage.last=last;
+    const append=document.createDocumentFragment();
+    append.append(spacer(first*ROW_HEIGHT,cells.length));
+    for(let i=first;i<last;i++)append.append(renderRow(rows[i],cells,compact,false,i));
+    append.append(spacer((rows.length-last)*ROW_HEIGHT,cells.length));
+    h('history-table-rows').replaceChildren(append);
+  }
+  function scheduleWindow(){
+    if(virtualPage&&!renderFrame)renderFrame=requestAnimationFrame(()=>{renderFrame=0;drawWindow();});
+  }
+  function render(result){
+    const cells=type==='wide'?[['time','时间'],['packet','SPP 包'],...(result.columns||[]).map(column=>[column.key,column.label])]:
+      type==='packets'?packetColumns:commandColumns;
+    const compact=result.rowFormat==='cells',withDetail=type!=='wide',head=element('tr'),append=document.createDocumentFragment();
+    for(const [key,title] of cells)head.append(element('th',key==='time'?'history-time-cell':'',title));
+    if(withDetail)head.append(element('th','','操作'));
+    const list=h('history-list'),table=list.firstElementChild,windowed=type==='wide'&&result.rows.length>200;
+    list.classList.toggle('history-windowed',windowed);
+    table.style.width=windowed?(205+145*(cells.length-1))+'px':'';
+    if(windowed)table.setAttribute('aria-rowcount',String(result.rows.length+1));else table.removeAttribute('aria-rowcount');
+    h('history-table-head').replaceChildren(head);
+    list.scrollTop=0;
+    virtualPage=windowed?{rows:result.rows,cells,compact,first:-1,last:-1}:null;
+    if(windowed)drawWindow();
+    else for(const row of result.rows)append.append(renderRow(row,cells,compact,withDetail));
     if(!result.rows.length){
       const tr=element('tr'),td=element('td','muted','没有符合条件的历史记录');td.colSpan=cells.length+(withDetail?1:0);
       tr.append(td);append.append(tr);
     }
-    h('history-table-rows').replaceChildren(append);
+    if(!windowed)h('history-table-rows').replaceChildren(append);
     h('history-page-label').textContent='第 '+page+' 页 · 本页 '+result.rows.length+' 条';
     if(type==='wide'){
       columnOffset=result.columnOffset||0;columnTotal=result.columnTotal||0;visibleColumns=result.columns?.length||0;
@@ -239,8 +282,9 @@ window.HistoryUI=(()=>{
     h('history-query-summary').textContent='正在查询…';
     try{
       const started=performance.now();
-      const result=await HistoryRequests.json('query',{controller:request,body:{...values(),cursor:targetCursor,
-        size:100,columnSize:type==='wide'?columnSize:0,columnOffset:targetColumn}});
+      const wide=type==='wide',size=wide?Number(h('history-page-size').value):100;
+      const result=await HistoryRequests.json('query',{controller:request,timeout:size>500?38000:15000,body:{...values(),cursor:targetCursor,
+        size,compactRows:wide,columnSize:wide?columnSize:0,columnOffset:targetColumn}});
       if(token!==generation)return;
       cursor=targetCursor;page=targetPage;previous=targetPrevious;
       updateClock(result);next=result.cursor||'';render(result);
@@ -318,6 +362,9 @@ window.HistoryUI=(()=>{
   h('history-options-refresh').addEventListener('click',()=>{loadOptions(true);status();});
   h('history-reset').addEventListener('click',()=>{resetFilters();controls();search();});
   h('history-all-time').addEventListener('change',()=>{setInputs();clearPage();controls();});
+  h('history-page-size').addEventListener('change',()=>{clearPage();controls();search();});
+  h('history-list').addEventListener('scroll',scheduleWindow,{passive:true});
+  new ResizeObserver(scheduleWindow).observe(h('history-list'));
   for(const id of ['history-start','history-end'])h(id).addEventListener('input',()=>{timeEdited=true;clearPage();controls();if(type==='curve')curve.invalidate();});
   h('history-prev').addEventListener('click',()=>search({targetCursor:previous[previous.length-1]||'',targetPage:page-1,targetPrevious:previous.slice(0,-1)}));
   h('history-next').addEventListener('click',()=>search({targetCursor:next,targetPage:page+1,targetPrevious:[...previous,cursor]}));
