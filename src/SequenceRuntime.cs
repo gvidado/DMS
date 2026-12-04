@@ -189,7 +189,11 @@ namespace TelemetryMonitor
         private void ResetSequenceBaseline(SequenceStepRun row)
         {
             row.Baselines.Clear();if(row.Step.Predicate==null)return;
-            foreach(var pair in row.Step.Predicate.Fields){var h=RuleHistory(pair.Value.Field,pair.Value.Source);row.Baselines[pair.Key]=h==null||h.Samples.Count==0?0:h.Samples[0].sampleNumber;}
+            foreach(var pair in row.Step.Predicate.Fields)
+            {
+                var sample=SequenceSample(RuleHistory(pair.Value.Field,pair.Value.Source),pair.Key);
+                row.Baselines[pair.Key]=sample==null?0:sample.sampleNumber;
+            }
         }
         private void SequenceComplete(SequenceStepRun row)
         {
@@ -252,9 +256,12 @@ namespace TelemetryMonitor
                 var history=RuleHistory(pair.Value.Field,pair.Value.Source);
                 var latest=history==null?null:history.Latest;
                 if(latest==null){values[pair.Key]="未接收";continue;}
-                // Copy text, not the mutable live reading; retain full engineering precision.
-                string value=latest.EngineeringText??Convert.ToString(latest.EngineeringValue,CultureInfo.InvariantCulture);
-                string block=SequenceInputBlock(row,pair.Key,pair.Value);
+                var sample=SequenceSample(history,pair.Key);
+                // Copy the bound sample's exact text for diagnostics and result export.
+                string value=SequenceSampleIndex(pair.Key)>0
+                    ?(sample==null?"":sample.valueText??Convert.ToString(sample.value,CultureInfo.InvariantCulture))
+                    :latest.EngineeringText??Convert.ToString(latest.EngineeringValue,CultureInfo.InvariantCulture);
+                string block=SequenceInputBlock(row,pair.Key,history,sample);
                 values[pair.Key]=String.IsNullOrEmpty(block)?value:(String.IsNullOrEmpty(value)?block:value+"（"+block+"）");
             }
             row.Values=values;

@@ -128,8 +128,7 @@ namespace TelemetryMonitor
                 if(t.Equals("AND",StringComparison.OrdinalIgnoreCase)||t=="与")p.tokens[i]="&&";
                 else if(t.Equals("OR",StringComparison.OrdinalIgnoreCase)||t=="或")p.tokens[i]="||";
                 else if(t.Equals("NOT",StringComparison.OrdinalIgnoreCase)||t=="非")p.tokens[i]="!";
-                // Sequences expose current engineering values only. Keep one internal
-                // identity so shorthand and legacy .value share binding and freshness.
+                // Bare references and .value share binding and freshness. .pre1 through .pre9 select older valid samples of the same field.
                 else if(Regex.IsMatch(t,@"^(?:TM|TME|TMB)\.[\p{L}_][\p{L}\p{Nd}_]*$"))p.tokens[i]=t+".value";
             }
             var functions=new[]{"INENUM","sin","cos","tan","asin","acos","exp","log","log10","abs","sqrt","min","max","pow"};
@@ -137,8 +136,8 @@ namespace TelemetryMonitor
             {
                 if(t=="=")throw new ArgumentException("等于判断请使用 ==，不能使用单个 =；例如 TME.A1 == 1");
                 if(new[]{"==","!=",">","<",">=","<="}.Contains(t))continue;
-                if(new[]{"+","-","*","/","(",")",",","&&","||","!","true","false"}.Contains(t) || functions.Contains(t) || Regex.IsMatch(t,@"^(?:TM|TME|TMB)\.[\p{L}_][\p{L}\p{Nd}_]*\.value$") || Regex.IsMatch(t,@"^(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]+)?|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$"))continue;
-                throw new ArgumentException("序列遥测可写TME.代号或TMB.代号，兼容.value；支持比较、与/或/非、括号、INENUM和数学表达式；不支持："+t);
+                if(new[]{"+","-","*","/","(",")",",","&&","||","!","true","false"}.Contains(t) || functions.Contains(t) || Regex.IsMatch(t,@"^(?:TM|TME|TMB)\.[\p{L}_][\p{L}\p{Nd}_]*\.(?:value|pre[1-9])$") || Regex.IsMatch(t,@"^(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]+)?|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$"))continue;
+                throw new ArgumentException("序列遥测当前值可写TME.代号或TMB.代号，兼容.value；历史有效值使用.pre1至.pre9；不支持："+t);
             }
             var expression=p.Expression();if(p.at!=p.tokens.Count)throw new ArgumentException("序列判据含多余内容");
             if(!expression.IsBoolean)throw new ArgumentException("序列判据必须返回满足或不满足，请填写比较、INENUM或逻辑组合条件");

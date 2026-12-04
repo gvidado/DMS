@@ -7,9 +7,17 @@ namespace TelemetryMonitor
 {
     public sealed partial class Monitor
     {
-        private string SequenceInputBlock(SequenceStepRun row,string reference,BoundTelemetry bound)
+        private static int SequenceSampleIndex(string reference)
+        {return reference.EndsWith(".value",StringComparison.Ordinal)?0:reference[reference.Length-1]-'0';}
+
+        private static EngineeringSample SequenceSample(ParameterHistory history,string reference)
         {
-            var h=RuleHistory(bound.Field,bound.Source);
+            int index=SequenceSampleIndex(reference);
+            return history!=null&&history.Samples.Count>index?history.Samples[index]:null;
+        }
+
+        private string SequenceInputBlock(SequenceStepRun row,string reference,ParameterHistory h,EngineeringSample operand)
+        {
             if(h==null || h.Latest==null)return "未接收";
             if(h.Latest.Status!="有效" || h.Latest.EngineeringValue==null)return "数据无效："+h.Latest.Status+(String.IsNullOrEmpty(h.Latest.Diagnostic)?"":" / "+h.Latest.Diagnostic);
             if(HistoryAgeMs(h)>Config.DataTimeoutMs)return "数据过期";
@@ -21,12 +29,13 @@ namespace TelemetryMonitor
                 DateTime observed;
                 if(!DateTime.TryParse(sample.timeUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out observed) || observed.ToUniversalTime()<row.CommandDataSinceUtc.Value)return "监视到的指令发出后无新数据";
             }
-            return "";
+            if(operand!=null)return "";
+            int index=SequenceSampleIndex(reference);
+            string missing=index==1?"上一有效样本":"往前第"+index+"条有效样本";
+            return "缺少"+missing+"（需要至少"+(index+1)+"条有效采样，当前"+h.Samples.Count+"条）";
         }
-        private string SequenceInputWait(SequenceStepRun row,string reference,BoundTelemetry bound)
+        private string SequenceInputWait(string reference,BoundTelemetry bound,ParameterHistory h,string block)
         {
-            var h=RuleHistory(bound.Field,bound.Source);
-            string block=SequenceInputBlock(row,reference,bound);
             return reference+"："+block+"；绑定来源 "+bound.Source+
                 (h==null || h.Latest==null?"":"；最近接收 "+BeijingTime.Format(h.Latest.Time,"yyyy-MM-dd HH:mm:ss.fff")+"，帧计数 "+h.Latest.Sequence+"，距接收 "+(HistoryAgeMs(h)/1000).ToString("0.###",CultureInfo.InvariantCulture)+"s / 时限 "+(Config.DataTimeoutMs/1000.0).ToString(CultureInfo.InvariantCulture)+"s");
         }
@@ -40,8 +49,12 @@ namespace TelemetryMonitor
             {
                 object value;if(values.TryGetValue(reference,out value))return value;
                 var bound=row.Step.Predicate.Fields[reference];
-                if(SequenceInputBlock(row,reference,bound).Length>0)throw new RuleWaiting(SequenceInputWait(row,reference,bound));
-                value=RuleValue(bound.Field,bound.Source);values[reference]=value;return value;
+                var history=RuleHistory(bound.Field,bound.Source);
+                var sample=SequenceSample(history,reference);
+                string block=SequenceInputBlock(row,reference,history,sample);
+                if(block.Length>0)throw new RuleWaiting(SequenceInputWait(reference,bound,history,block));
+                values[reference]=sample.value;
+                return sample.value;
             };
             try
             {

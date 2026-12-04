@@ -48,18 +48,17 @@ def run_checks(client,root,output,check):
             identifier=item['definition']['Id']
             client.call('/api/sequence/apply',dict(token=previewed['token'],ids=[identifier],mode='add'))
             client.call('/api/control',dict(action='start'))
-            send()
-            if 'TMB.' in expression:send(980,outer=0x0202)
+            send(0,enum=2)
             cfg=client.call('/api/sequence/config')
             run=client.call('/api/sequence/control',dict(action='start',id=identifier,runName='简写实际数据'+str(index),
                 revision=cfg['revision'],requestId=secrets.token_hex(16)))['runId']
             wait(lambda:state(run)['rows'][0]['status']=='等待参数','wait for new parameter data')
-            check(state(run)['runtime']['running'],'cached telemetry cannot pass a shorthand/legacy step: '+expression)
+            check(state(run)['runtime']['running'],'a nonmatching current value keeps the step active: '+expression)
             if index==0:
                 send(0);check(state(run)['runtime']['running'],'a false shorthand math condition remains pending until the value changes')
             send()
             if 'TMB.' in expression:
-                check(state(run)['runtime']['running'],'a fresh TME sample cannot replace the required new TMB sample')
+                check(state(run)['runtime']['running'],'a TME sample cannot replace a missing TMB sample')
                 send(980,outer=0x0202)
             wait(lambda:not state(run)['runtime']['running'],'condition passes')
             result=state(run)
@@ -68,7 +67,49 @@ def run_checks(client,root,output,check):
             if index==2:
                 check(len(result['rows'][0]['values'])==1,'mixing bare and .value references does not create duplicate parameter bindings')
             client.call('/api/control',dict(action='stop'))
-        for expression in ['TME.A0.pre0 > 0','TME.A0.raw > 0','this.value > 0','A0 > 0']:
+        for mode in ['judge','execute']:
+            expression='TME.A0 != TME.A0.pre1 && abs(TME.A0 - TME.A0.pre1) == 0.11' if mode=='judge' else 'TME.A0 - TME.A0.pre9 == 0.10'
+            previewed=preview(expression,mode);item=previewed['definitions'][0]
+            assert not item['errors'],item['errors']
+            identifier=item['definition']['Id']
+            client.call('/api/sequence/apply',dict(token=previewed['token'],ids=[identifier],mode='add'))
+            client.call('/api/control',dict(action='start'))
+            send(979)
+            # A TMB sample with the same parameter code must not supply the TME previous value.
+            send(968,outer=0x0202)
+            cfg=client.call('/api/sequence/config')
+            run=client.call('/api/sequence/control',dict(action='start',id=identifier,runName='上一有效样本'+mode,
+                revision=cfg['revision'],requestId=secrets.token_hex(16)))['runId']
+            key='TME.A0.pre1' if mode=='judge' else 'TME.A0.pre9'
+            missing='缺少上一有效样本' if mode=='judge' else '缺少往前第9条有效样本'
+            wait(lambda:missing in state(run)['rows'][0]['reason'],'one valid sample remains pending')
+            first=state(run)['rows'][0]['values']
+            check(abs(float(first['TME.A0.value'])-9.79)<1e-9 and missing in first[key],
+                  mode+' reports missing previous sample separately by data stream')
+            if mode=='judge':
+                send(990)
+                expected={'TME.A0.value':9.90,key:9.79}
+            else:
+                for i in range(1,9):send(979+i)
+                check(missing in state(run)['rows'][0]['reason'],'pre9 still waits after nine valid samples')
+                original_sequence=sequence
+                raw=packet(2,0,original_sequence)
+                raw[0:2]=b'\x08\x02'
+                raw[22:24]=(989).to_bytes(2,'big')
+                sender.sendto(seal(raw),('127.0.0.1',port))
+                wait(lambda:client.call('/api/state')['duplicates']>0,'duplicate processed')
+                check(state(run)['runtime']['running'],'duplicate does not advance the history window')
+                send(988)
+                check(state(run)['runtime']['running'],'ten samples with a nonmatching difference remain pending')
+                send(990)
+                expected={'TME.A0.value':9.90,key:9.80}
+            wait(lambda:not state(run)['runtime']['running'],'previous sample comparison passes')
+            result=state(run)['rows'][0]
+            check(result['status']=='通过' and result['values'].keys()==expected.keys() and
+                  all(abs(float(result['values'][k])-v)<1e-9 for k,v in expected.items()),
+                  mode+' uses and records both exact engineering values')
+            client.call('/api/control',dict(action='stop'))
+        for expression in ['TME.A0.pre10 > 0','TME.A0.pre0 > 0','TME.A0.raw > 0','this.value > 0','A0 > 0']:
             check(bool(preview(expression,'judge')['definitions'][0]['errors']),
                   'unavailable sequence property or incomplete reference still shows a validation error: '+expression)
     finally:sender.close()
