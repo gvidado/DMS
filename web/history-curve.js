@@ -19,7 +19,7 @@ window.HistoryCurveUI=(()=>{
           <label>图形<select id="history-curve-style"><option value="line">折线</option><option value="scatter">散点</option></select></label>
         </div>
         <div class="rule-toolbar"><button id="history-curve-plot" type="submit" class="button primary">绘制</button>
-          <button id="history-curve-cancel" class="button hidden" type="button">取消等待</button>
+          <button id="history-curve-cancel" class="button hidden" type="button">取消查询</button>
           <span id="history-curve-summary" class="muted" role="status"></span></div>
         <p id="history-curve-error" class="form-error" role="alert"></p>
       </form>
@@ -68,7 +68,7 @@ window.HistoryCurveUI=(()=>{
   }
   function clearPin(){pinned=null;pin.classList.add('hidden');marker.classList.add('hidden');}
   function resetPlot(){
-    data=null;lastDraw=null;pointBuckets=[];cancelHover();clearPin();
+    data=null;lastDraw=null;queuedPlot=null;plotId++;pointBuckets=[];cancelHover();clearPin();
     for(const name of ['plot-area','tip','legend'])h(name).classList.add('hidden');
   }
   function invalidate(){
@@ -151,51 +151,41 @@ window.HistoryCurveUI=(()=>{
     const span=high-low;
     return {ratio:value=>(value/magnitude-low)/span,value:part=>Math.max(-Number.MAX_VALUE,Math.min(Number.MAX_VALUE,(low+part*span)*magnitude))};
   }
-  // For dense scatter plots, stamp subpixel-antialiased circles on one transparent layer.
-  // Picking still uses the original projected coordinates of every sample.
-  let dotLayer=null;
-  function scatterLayer(width,height,ratio){
-    if(dotLayer&&dotLayer.width===width&&dotLayer.height===height&&dotLayer.ratio===ratio){
-      dotLayer.clear();return dotLayer;
-    }
-    const layer=document.createElement('canvas');
-    layer.width=width;layer.height=height;
-    const ctx=layer.getContext('2d'),image=ctx.createImageData(width,height),rgba=image.data;
-    const size=2*Math.ceil(2.6*ratio+1)+1,half=(size-1)/2,phases=4;
-    const stamp=document.createElement('canvas');
-    stamp.width=stamp.height=size;
-    const brush=stamp.getContext('2d',{willReadFrequently:true});
-    const masks=[];
-    for(let y=0;y<phases;y++)for(let x=0;x<phases;x++){
-      brush.clearRect(0,0,size,size);brush.beginPath();brush.arc(half+x/phases,half+y/phases,2.6*ratio,0,2*Math.PI);brush.fill();
-      const alpha=brush.getImageData(0,0,size,size).data,mask=[];
-      for(let p=0;p<size*size;p++)if(alpha[p*4+3])
-        mask.push(((Math.floor(p/size)-half)*width+p%size-half)*4,alpha[p*4+3]);
-      masks.push(mask);
-    }
-    let red,green,blue;
-    return dotLayer={width,height,ratio,
-      clear(){rgba.fill(0);},
-      color(css){brush.fillStyle=css;brush.fillRect(0,0,1,1);[red,green,blue]=brush.getImageData(0,0,1,1).data;},
-      dot(x,y){
-        const qx=Math.round(x*ratio*phases),qy=Math.round(y*ratio*phases);
-        const base=(Math.floor(qy/phases)*width+Math.floor(qx/phases))*4;
-        const mask=masks[(qy%phases)*phases+qx%phases];
-        for(let i=0;i<mask.length;i+=2){
-          const p=base+mask[i],a=mask[i+1],old=rgba[p+3];
-          if(a===255||old===0){
-            rgba[p]=red;rgba[p+1]=green;rgba[p+2]=blue;rgba[p+3]=a;
-          }else{
-            const keep=old*(1-a/255),total=a+keep;
-            rgba[p]=(red*a+rgba[p]*keep)/total;
-            rgba[p+1]=(green*a+rgba[p+1]*keep)/total;
-            rgba[p+2]=(blue*a+rgba[p+2]*keep)/total;
-            rgba[p+3]=total;
-          }
-        }
-      },
-      paint(){ctx.putImageData(image,0,0);context.drawImage(layer,0,0,width/ratio,height/ratio);}
+  let dotLayer=null,worker=null,workerDisabled=false,plotId=0,inFlight=false,queuedPlot=null;
+  function stopPlotWorker(){
+    worker?.terminate();worker=null;inFlight=false;queuedPlot=null;plotId++;
+  }
+  function usePlotWorker(){
+    if(workerDisabled||typeof Worker==='undefined'||typeof OffscreenCanvas==='undefined')return false;
+    if(worker)return true;
+    const fail=()=>{
+      stopPlotWorker();workerDisabled=true;lastDraw=null;draw();
     };
+    try{worker=new Worker('/history-curve-worker.js');}
+    catch{workerDisabled=true;return false;}
+    worker.onerror=fail;
+    worker.onmessage=({data:result})=>{
+      inFlight=false;
+      if(result.error){fail();return;}
+      try{
+        if(result.id===plotId&&lastDraw)context.drawImage(result.image,0,0,lastDraw.width,lastDraw.height);
+      }finally{result.image.close();}
+      if(queuedPlot)sendPlot();
+    };
+    return true;
+  }
+  function sendPlot(){
+    if(inFlight)return;
+    const job=queuedPlot;queuedPlot=null;inFlight=true;
+    worker.postMessage(job,job.series.map(item=>item.points.buffer));
+  }
+  function scatterLayer(width,height,ratio){
+    if(!dotLayer||dotLayer.width!==width||dotLayer.height!==height||dotLayer.ratio!==ratio)
+      dotLayer=makeScatterLayer(width,height,ratio,(w,h)=>{
+        const surface=document.createElement('canvas');surface.width=w;surface.height=h;return surface;
+      });
+    else dotLayer.clear();
+    return dotLayer;
   }
   let lastDraw=null;
   function draw(){
@@ -231,13 +221,17 @@ window.HistoryCurveUI=(()=>{
     let pinnedAt=null;
     context.save();context.beginPath();context.rect(left-4,top-4,widthPlot+8,heightPlot+8);context.clip();
     const line=style==='line';
-    const raster=!line && data.series.reduce((sum,item)=>sum+item.points.length,0)>=3000 && pixelWidth*pixelHeight<=4000000 &&
-      ratio<=3 && width>=160 && height>=100 ? scatterLayer(pixelWidth,pixelHeight,ratio):null;
+    const id=++plotId;queuedPlot=null;
+    const dense=!line && data.series.reduce((sum,item)=>sum+item.points.length,0)>=3000 && pixelWidth*pixelHeight<=4000000 &&
+      ratio<=3 && width>=160 && height>=100;
+    const background=dense&&usePlotWorker(),job=[];
+    const raster=dense&&!background?scatterLayer(pixelWidth,pixelHeight,ratio):null;
     for(const series of data.series){
       const drawLine=line&&series.points.length>1,drawDots=!line||series.points.length<=60;
       context.strokeStyle=series.color;context.fillStyle=series.color;context.lineWidth=1.6;
       if(raster)raster.color(series.color);
-      const path=drawLine?new Path2D():null,dots=drawDots&&!raster?new Path2D():null;
+      const points=background?new Float64Array(series.points.length*2):null;
+      const path=drawLine?new Path2D():null,dots=drawDots&&!raster&&!background?new Path2D():null;
       for(let i=0;i<series.points.length;i++){
         const point=series.points[i],px=left+xAxis.ratio(point.x)*widthPlot,py=bottom-yAxis.ratio(point.y)*heightPlot;
         const item={series,point,px,py,order:i};
@@ -247,17 +241,20 @@ window.HistoryCurveUI=(()=>{
         bucket.push(item);
         if(path){if(i===0)path.moveTo(px,py);else path.lineTo(px,py);}
         if(raster)raster.dot(px,py);
+        if(points){points[2*i]=px;points[2*i+1]=py;}
         if(dots){dots.moveTo(px+2.6,py);dots.arc(px,py,2.6,0,2*Math.PI);}
       }
+      if(points)job.push({color:series.color,points});
       if(path)context.stroke(path);
       if(dots)context.fill(dots);
     }
-    if(raster)raster.paint();
+    if(raster)context.drawImage(raster.paint(),0,0,width,height);
     context.restore();
     context.fillStyle='#224963';context.textAlign='center';context.fillText(data.xLabel,left+widthPlot/2,height-11,widthPlot);
     context.textAlign='left';context.fillText(data.yLabel,left,11,widthPlot);
     tip.classList.add('hidden');
     if(pinnedAt)showPin(pinnedAt);
+    if(background){queuedPlot={id,width:pixelWidth,height:pixelHeight,ratio,series:job};sendPlot();}
   }
   function readout(item){
     const {point}=item;
@@ -370,12 +367,12 @@ window.HistoryCurveUI=(()=>{
       renderLegend(series);area.classList.remove('hidden');draw();
     }catch(error){
       if(pending===request){
-        h('summary').textContent=error.name==='AbortError'?'已取消等待':'';
+        h('summary').textContent=error.name==='AbortError'?'已取消查询':'';
         if(error.name!=='AbortError')h('error').textContent=error.message;
       }
     }finally{if(pending===request){pending=null;syncY();h('cancel').classList.add('hidden');}}
   });
-  function reset(){dotLayer=null;if(picker.open)picker.close();invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
+  function reset(){dotLayer=null;stopPlotWorker();if(picker.open)picker.close();invalidate();setParameters([]);h('style').value='line';h('tolerance').value='80';}
   renderAxisOptions();syncAxis();invalidate();
   return{mount,setVisible,setParameters,invalidate,reset,submit:()=>h('form').requestSubmit()};
 })();

@@ -13,38 +13,59 @@ namespace TelemetryMonitor
         private const int MaxLength = 64 * 1024 * 1024;
         private byte[] json, decompressed;
         private int offset, length, position, index;
-        private bool finished;
+        private bool finished, exhausted;
+        private DeflateStream stream;
 
-        internal void Open(byte[] packed)
+        internal void Open(byte[] packed,bool prefix=false)
         {
+            Close();
+            exhausted = true;
             if (packed.Length == 0) throw new InvalidDataException("历史数据内容为空");
             if (packed[0] == 0) { json = packed; offset = 1; length = packed.Length; }
             else
             {
                 if (packed[0] != 1) throw new InvalidDataException("历史数据压缩标识无效");
                 if (decompressed == null) decompressed = new byte[8192];
-                length = offset = 0;
-                using (var input = new MemoryStream(packed, 1, packed.Length - 1))
-                using (var stream = new DeflateStream(input, CompressionMode.Decompress))
-                {
-                    for (;;)
-                    {
-                        if (length == decompressed.Length)
-                        {
-                            int next = stream.ReadByte();
-                            if (next < 0) break;
-                            if (length == MaxLength) throw new InvalidDataException("历史记录解压后过大");
-                            Array.Resize(ref decompressed, Math.Min(MaxLength, length * 2));
-                            decompressed[length++] = (byte)next;
-                        }
-                        int n = stream.Read(decompressed, length, decompressed.Length - length);
-                        if (n == 0) break;
-                        length += n;
-                    }
-                }
                 json = decompressed;
+                length = offset = 0;
+                exhausted = false;
+                stream = new DeflateStream(new MemoryStream(packed, 1, packed.Length - 1), CompressionMode.Decompress);
+                if(!prefix)
+                {
+                    try{Has(MaxLength,true);}
+                    finally{Close();}
+                }
             }
             Rewind();
+        }
+
+        internal void Close()
+        {
+            if(stream!=null){stream.Dispose();stream=null;}
+        }
+
+        // Keep previously inflated bytes so a quality-filter retry can rewind.
+        private bool Has(int last,bool full=false)
+        {
+            while(last>=length&&!exhausted)
+            {
+                if(length==MaxLength)
+                {
+                    if(stream.ReadByte()!=-1)throw new InvalidDataException("历史记录解压后过大");
+                    exhausted=true;
+                    break;
+                }
+                if(length==decompressed.Length)
+                {
+                    Array.Resize(ref decompressed,Math.Min(MaxLength,length*2));
+                    json=decompressed;
+                }
+                int chunk=full?decompressed.Length:length==0?1024:8192;
+                int read=stream.Read(decompressed,length,Math.Min(decompressed.Length-length,chunk));
+                if(read==0)exhausted=true;
+                length+=read;
+            }
+            return last<length;
         }
 
         internal void Rewind()
@@ -59,17 +80,17 @@ namespace TelemetryMonitor
             while (!finished && index <= target)
             {
                 Space();
-                if (position == length || json[position] == ']') { finished = true; break; }
+                if ((position>=length&&!Has(position)) || json[position] == ']') { finished = true; break; }
                 int start = position;
                 int token = Next();
                 if (token == '[')
                 {
-                    while (position < length && json[position] != ']')
+                    while ((position<length||Has(position)) && json[position] != ']')
                         if (json[position++] == '"') SkipString();
-                    if (position == length) throw new FormatException("历史参数单元格不完整");
+                    if (position>=length&&!Has(position)) throw new FormatException("历史参数单元格不完整");
                     position++;
                 }
-                else if (token == 'n' && position + 2 < length && json[position] == 'u' &&
+                else if (token == 'n' && (position+2<length||Has(position+2)) && json[position] == 'u' &&
                     json[position + 1] == 'l' && json[position + 2] == 'l') position += 3;
                 else throw new FormatException("历史参数单元格格式无效");
                 int end = position;
@@ -119,18 +140,18 @@ namespace TelemetryMonitor
 
         private void SkipString()
         {
-            while (position < length)
+            while (position<length||Has(position))
             {
                 byte item = json[position++];
                 if (item == '"') return;
-                if (item == '\\') position++;
+                if (item == '\\' && (position<length||Has(position))) position++;
             }
             throw new FormatException("历史参数字符串不完整");
         }
 
         private void Space()
         {
-            while (position < length)
+            while (position<length||Has(position))
             {
                 byte item = json[position];
                 if (!Whitespace(item)) break;
@@ -141,7 +162,7 @@ namespace TelemetryMonitor
         private int Next()
         {
             Space();
-            return position < length ? json[position++] : -1;
+            return (position<length||Has(position)) ? json[position++] : -1;
         }
     }
 
@@ -215,10 +236,10 @@ namespace TelemetryMonitor
         }
 
         internal void VisitCurveFrames(string root, HistoryStorageConfiguration settings, HistoryQuery query,
-            Dictionary<string, int> axes, int xAxis, HistoryCurve[] curves, Action check)
+            Dictionary<string, int> axes, int xAxis, HistoryCurve[] curves, Action check, System.Threading.CancellationToken token)
         {
             if (!settings.CanQuery) return;
-            using (var database = OpenReader(root, settings, HistoryPostgresClient.Deadline(35)))
+            using (var database = OpenReader(root, settings, HistoryPostgresClient.Deadline(35),token))
             {
                 if (!database.HasTables()) return;
                 database.BeginSnapshot();
@@ -232,7 +253,7 @@ namespace TelemetryMonitor
                     var layout = mapping[frame.Layout];
                     var columns = layout.Columns;
                     var values = new HistoryCurveSample[layout.Axes.Length];
-                    reader.Open(frame.Data);
+                    reader.Open(frame.Data,columns[columns.Length-1].Index<layouts[frame.Layout].Fields.Length/3);
                     for (int i=0; i<columns.Length; i++)
                     {
                         string value, kind, state;
@@ -240,7 +261,7 @@ namespace TelemetryMonitor
                             values[columns[i].Slot] = HistoryCurveSample.Create(frame.Ticks,value,kind,state);
                     }
                     return new CurveValues { Layout=layout, Values=values, Ticks=frame.Ticks };
-                }))
+                },check:check))
                     foreach (var frame in batch) { check(); frame.AddTo(curves); }
             }
         }

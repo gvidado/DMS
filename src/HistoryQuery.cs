@@ -1,3 +1,4 @@
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -98,20 +99,20 @@ namespace TelemetryMonitor
             var now=new DateTimeOffset(BeijingTime.At(EventStamp.ServerTime(System.Diagnostics.Stopwatch.GetTimestamp())),TimeSpan.FromHours(8));
             return new Dictionary<string,object>{{"serverTimeZone","Asia/Shanghai"},{"serverTimeZoneName","北京时间"},{"serverUtcOffsetMinutes",(int)now.Offset.TotalMinutes},{"serverNowLocal",now.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffffzzz",CultureInfo.InvariantCulture)},{"serverNowUtc",HistoryText.Utc(now.UtcDateTime)},{"eventClock","SERVER_OBSERVATION"},{"monotonicFrequency",System.Diagnostics.Stopwatch.Frequency}};
         }
-        internal object QueryHistory(HistoryQuery request)
+        internal object QueryHistory(HistoryQuery request,CancellationToken token=default(CancellationToken))
         {
-            request.Validate();if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后重试");
+            request.Validate();TakeQuerySlot(token);
             try
             {
                 HistoryStorageConfiguration settings;lock(gate)settings=configuration;if(!settings.DatabaseEnabled)throw new InvalidOperationException("尚未启用数据库连接；采集数据继续保存在本地档案，请在历史存储配置中连接数据库后查询");
-                using(var database=new HistoryPostgresClient(root,settings))return QueryHistoryCore(database,request);
+                using(var database=new HistoryPostgresClient(root,settings,token.CanBeCanceled))return QueryHistoryCore(database,request,token:token);
             }
             finally{querySlots.Release();}
         }
         private static string HistorySelected(List<string> args,HistorySelection selected,string column,string cast="text")
         {if(selected.Values.Length==0)return "";args.Add(selected.Json);return column+" = ANY(ARRAY(SELECT jsonb_array_elements_text($"+args.Count+"::jsonb))::"+cast+"[])";}
         private static void HistoryWhere(List<string> clauses,string value){if(value.Length>0)clauses.Add(value);}
-        private object QueryHistoryCore(HistoryPostgresClient database,HistoryQuery q,bool includeWideColumns=true)
+        private object QueryHistoryCore(HistoryPostgresClient database,HistoryQuery q,bool includeWideColumns=true,CancellationToken token=default(CancellationToken))
         {
             var clock=System.Diagnostics.Stopwatch.StartNew();var args=new List<string>();var where=new List<string>{"e.kind<>'JUDGMENT'"};
             if(!q.AllTime){args.Add(q.Start);args.Add(q.End);where.Add(HistoryEventTimeSql+" >= $1::timestamptz");where.Add(HistoryEventTimeSql+" <= $2::timestamptz");}
@@ -164,7 +165,7 @@ namespace TelemetryMonitor
             string sql="WITH page AS MATERIALIZED (SELECT e.id,"+HistoryEventTimeSql+" AS event_at,"+HistoryEventTicksSql+" AS event_ticks,e.ordinal,"+key+" AS sort_parameter"+wideColumns+" FROM td_history.event e "+joins+" WHERE "+(where.Count>0?String.Join(" AND ",where):"true")+" ORDER BY "+order+" LIMIT "+(q.Size+1)+@")
 SELECT jsonb_build_object('id',e.id::text,'kind',e.kind,'experimentId',e.experiment_id::text,'experiment',COALESCE(x.name,''),'session',e.session_id::text,'boot',e.boot_id::text,'timeBasis',e.time_basis,'originalTimeUtc',e.data->>'Time','observedTicks',e.observed_ticks::text,'eventTicks',page.event_ticks::text,'receivedTicks',e.received_ticks::text,'monotonicTicks',e.monotonic_ticks::text,'ordinal',e.ordinal::text,'sourceIP',host(e.source_ip),'sourcePort',e.source_port,'destinationIP',host(e.destination_ip),'destinationPort',e.destination_port,'direction',e.direction,'mode',e.mode,'packetId',e.packet_id,'packet',e.packet_name,'outerSourceId',e.outer_source_id,'apid',e.apid,'sequence',e.frame_sequence,'status',e.status,'reason',e.reason,'configuration',e.configuration_id::text,'captureTimeConfirmed',COALESCE(e.capture_time_confirmed,e.time_basis IN ('NPCAP_RECEIVE','NPCAP_CAPTURE','PCAP_CAPTURE')),'captureTicks',e.capture_ticks::text,'captureEventId',e.capture_event_id::text"+columns+@")::text AS item,page.event_at::text AS sort_time,page.event_ticks::text AS sort_ticks,page.ordinal::text AS sort_ordinal,page.id::text AS sort_id,page.sort_parameter::text AS sort_parameter
 FROM page JOIN td_history.event e ON e.id=page.id "+outerJoins+" LEFT JOIN td_history.experiment x ON x.id=e.experiment_id ORDER BY page.event_at ASC,page.event_ticks ASC,page.ordinal ASC,page.id ASC,page.sort_parameter ASC";
-            var rows=database.Query(sql,args.ToArray());bool more=rows.Count>q.Size;var kept=rows.Take(q.Size).ToArray();string next="";
+            var rows=token.CanBeCanceled?database.QueryRead(sql,HistoryPostgresClient.Deadline(15),token,args.ToArray()):database.Query(sql,args.ToArray());bool more=rows.Count>q.Size;var kept=rows.Take(q.Size).ToArray();string next="";
             if(more&&kept.Length>0){var last=kept[kept.Length-1];next=Convert.ToBase64String(Encoding.UTF8.GetBytes(HistoryJson.Encode(new[]{q.Fingerprint(),last["sort_time"],last["sort_ticks"],last["sort_ordinal"],last["sort_id"],last["sort_parameter"],"1",q.Start,q.End})));}
             var result=HistoryTimeMetadata();result["type"]=q.Type;result["rows"]=kept.Select(r=>HistoryDisplayRow(HistoryJson.Decode<Dictionary<string,object>>(r["item"]))).ToArray();result["hasMore"]=more;result["cursor"]=next;result["start"]=q.Start;result["end"]=q.End;result["allTime"]=q.AllTime;result["localStart"]=HistoryLocalText(q.Start);result["localEnd"]=HistoryLocalText(q.End);result["queryMilliseconds"]=Math.Round(clock.Elapsed.TotalMilliseconds,1);result["timeFilterNote"]="实时记录按服务器接收或登记时间筛选；历史pcapng按文件原始时间筛选";
             if(q.Type=="wide"&&includeWideColumns)result["columns"]=HistoryWideColumns(database,q);

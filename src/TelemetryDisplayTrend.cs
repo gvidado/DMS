@@ -7,6 +7,7 @@ namespace TelemetryMonitor
     {
         public string[] ids, trends, seed;
         public string cursor;
+        public Dictionary<string,string> cursors;
     }
 
     // Samples are appended in reception order under Monitor.Gate. Revisions allow
@@ -137,6 +138,7 @@ namespace TelemetryMonitor
             var seedIds = new HashSet<string>(request.seed ?? Array.Empty<string>());
             var rows = new List<LiveSnapshotRow>();
             var trends = new List<DisplayTrendUpdate>();
+            var trendCleared = new List<string>();
             string trendCursor;
             bool trendReset;
             lock (Gate)
@@ -156,14 +158,24 @@ namespace TelemetryMonitor
                     Values.TryGetValue(id, out value);
                     rows.Add(LiveRow(id, value, LiveStatus(id, value, stopped, dataNow, now)));
                     if (!chartIds.Contains(id) || !selection.TrendIds.Contains(id)) continue;
-                    bool seed = trendReset || seedIds.Contains(id);
-                    if (value == null || (!seed && value.DisplayRevision <= after)) continue;
-                    var trend = ReadDisplayTrend(value, after, seed);
+                    long position=after;
+                    bool seed=trendReset||seedIds.Contains(id);
+                    if(request.cursors!=null)
+                    {
+                        string cursor;
+                        request.cursors.TryGetValue(id,out cursor);
+                        bool reset;
+                        DisplayTrendCursor(selection,cursor,out position,out reset);
+                        seed=reset;
+                    }
+                    if(seed||value==null)trendCleared.Add(id);
+                    if(value==null||(!seed&&value.DisplayRevision<=position))continue;
+                    var trend=ReadDisplayTrend(value,position,seed);
                     if (trend != null) trends.Add(trend);
                 }
             }
             FormatSnapshotTimes(rows);
-            return new { rows, trendUpdates = trends, trendCursor, trendReset };
+            return new { rows, trendUpdates = trends, trendCleared, trendCursor, trendReset };
         }
     }
 }

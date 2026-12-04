@@ -1,3 +1,4 @@
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -21,14 +22,14 @@ namespace TelemetryMonitor
         internal bool TryStartHistoryExport(){return historyExportSlots.WaitOne(0);}
         internal void EndHistoryExport(){historyExportSlots.Release();}
 
-        private object QueryCompact(HistoryStorageConfiguration settings, HistoryQuery query, bool includeColumns)
+        private object QueryCompact(HistoryStorageConfiguration settings, HistoryQuery query, bool includeColumns,CancellationToken token)
         {
             var cursor=CompactHistoryCursor.Decode(query);
             var columns=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
             HistoryColumnWindow window=null;
             if(query.Type=="wide"&&query.ColumnSize>0)
                 window=new HistoryColumnWindow{Offset=query.ColumnOffset,Size=Math.Min(64,query.ColumnSize)};
-            var hits=compactHistory.Scan(root,settings,query,cursor,columns,includeColumns,window:window).ToArray();
+            var hits=compactHistory.Scan(root,settings,query,cursor,columns,includeColumns,window:window,token:token).ToArray();
             var page=hits.Take(query.Size).ToArray();
             string next="";
             if(hits.Length>page.Length)
@@ -52,14 +53,66 @@ namespace TelemetryMonitor
             return result;
         }
 
-        internal object ReadHistory(HistoryQuery query)
+        internal object ReadHistory(HistoryQuery query,CancellationToken token=default(CancellationToken))
         {
-            if(query.Legacy)return QueryHistory(query);
+            if(query.Legacy)return QueryHistory(query,token);
             query.Validate();
             if(!new[]{"wide","packets","commands"}.Contains(query.Type))
                 throw new ArgumentException("请选择参数历史、SPP包或指令历史");
-            if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后重试");
-            try {return QueryCompact(ActiveHistorySettings,query,true);}
+            TakeQuerySlot(token);
+            try {return QueryCompact(ActiveHistorySettings,query,true,token);}
+            finally{querySlots.Release();}
+        }
+
+        private void TakeQuerySlot(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            int result=token.CanBeCanceled?WaitHandle.WaitAny(new WaitHandle[]{token.WaitHandle,querySlots},800):
+                querySlots.WaitOne(0)?1:WaitHandle.WaitTimeout;
+            if(result==0)token.ThrowIfCancellationRequested();
+            if(result==WaitHandle.WaitTimeout)throw new InvalidOperationException("历史查询较多，请稍后重试");
+        }
+
+        internal void StreamHistory(HistoryQuery query,CancellationToken token,Action<object> emit)
+        {
+            query.Validate();
+            if(!query.CompactRows)throw new ArgumentException("分批查询仅支持参数历史");
+            var cursor=CompactHistoryCursor.Decode(query);
+            var columns=new Dictionary<string,HistoryWideColumn>(StringComparer.Ordinal);
+            var window=new HistoryColumnWindow{Offset=query.ColumnOffset,Size=Math.Min(64,query.ColumnSize)};
+            var rows=new List<string[]>(128);
+            bool started=false,more=false;
+            int count=0;
+            CompactHistoryHit last=null;
+            Action flush=()=>{
+                token.ThrowIfCancellationRequested();
+                if(!started)
+                {
+                    var header=HistoryTimeMetadata();
+                    header["rowFormat"]="cells";
+                    header["columns"]=columns.Values.OrderBy(field=>field.code,StringComparer.Ordinal).ToArray();
+                    header["columnOffset"]=window.Offset;header["columnTotal"]=window.Total;
+                    header["rows"]=rows;
+                    emit(header);
+                    started=true;
+                }
+                else if(rows.Count>0)emit(new{rows});
+                rows.Clear();
+            };
+
+            TakeQuerySlot(token);
+            try
+            {
+                foreach(var hit in compactHistory.Scan(root,ActiveHistorySettings,query,cursor,columns,true,
+                    window:window,token:token,firstBatch:128))
+                {
+                    if(count==query.Size){more=true;break;}
+                    rows.Add(hit.Cells);last=hit;count++;
+                    if(rows.Count==(started?512:128))flush();
+                }
+                flush();
+                emit(new{done=true,cursor=more?new CompactHistoryCursor{Ticks=last.Ticks,Id=last.Id}.Encode(query):""});
+            }
             finally{querySlots.Release();}
         }
 

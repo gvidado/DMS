@@ -1,19 +1,45 @@
 'use strict';
 window.HistoryRequests={
-  async json(path,{body,controller=new AbortController(),timeout=15000}={}){
+  async json(path,{body,controller=new AbortController(),timeout=15000,onBatch}={}){
     let expired=false;
+    const csrf=app.user?.csrf;
+    const tracked=body!==undefined&&(path==='query'||path==='curve');
+    const requestId=tracked?Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''):'';
+    const headers={'Content-Type':'application/json','X-CSRF-Token':csrf};
+    const cancel=()=>{if(requestId)fetch('/api/history/cancel',{method:'POST',headers,body:JSON.stringify({requestId}),keepalive:true}).catch(()=>{});};
     const timer=setTimeout(()=>{expired=true;controller.abort();},timeout);
+    controller.signal.addEventListener('abort',cancel,{once:true});
+    if(tracked)window.addEventListener('pagehide',cancel,{once:true});
     try{
       const options={signal:controller.signal};
-      if(body!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':app.user.csrf},body:JSON.stringify(body)});
+      if(body!==undefined)Object.assign(options,{method:'POST',headers,body:JSON.stringify(requestId?{...body,requestId}:body)});
       const response=await fetch('/api/history/'+path,options);
+      if(response.ok&&onBatch&&response.headers.get('content-type')?.includes('application/x-ndjson')){
+        const reader=response.body.getReader(),decoder=new TextDecoder();
+        let buffered='';
+        try{
+          for(;;){
+            const {value,done}=await reader.read();
+            if(done)break;
+            buffered+=decoder.decode(value,{stream:true});
+            let end;
+            while((end=buffered.indexOf('\n'))>=0){
+              const item=JSON.parse(buffered.slice(0,end));buffered=buffered.slice(end+1);
+              if(item.error)throw Error(item.error);
+              if(item.done)return item;
+              onBatch(item);
+            }
+          }
+          throw Error('历史查询未完整返回，请重新查询');
+        }finally{reader.cancel().catch(()=>{});}
+      }
       const result=await response.json();
       if(!response.ok)throw Error(result.error||'历史查询请求失败');
       return result;
     }catch(error){
       if(expired)throw Error('历史服务响应超时，请缩小时间范围或稍后重试');
       throw error;
-    }finally{clearTimeout(timer);}
+    }finally{clearTimeout(timer);controller.signal.removeEventListener('abort',cancel);window.removeEventListener('pagehide',cancel);}
   }
 };
 
@@ -39,7 +65,7 @@ window.HistoryUI=(()=>{
         <div id="history-filters" class="history-filter-grid"></div>
         <div class="rule-toolbar">
           <button id="history-search" class="button primary" type="submit">查询</button>
-          <button id="history-cancel-query" class="button hidden" type="button">取消等待</button>
+          <button id="history-cancel-query" class="button hidden" type="button">取消查询</button>
           <button id="history-reset" class="button" type="button">重置筛选</button>
           <button id="history-options-refresh" class="button" type="button">刷新选项</button>
           <label id="history-page-size-field" class="history-page-size">每页条数
@@ -248,13 +274,13 @@ window.HistoryUI=(()=>{
   function scheduleWindow(){
     if(virtualPage&&!renderFrame)renderFrame=requestAnimationFrame(()=>{renderFrame=0;drawWindow();});
   }
-  function render(result){
+  function render(result,progressive=false,shownPage=page){
     const cells=type==='wide'?[['time','时间'],['packet','SPP 包'],...(result.columns||[]).map(column=>[column.key,column.label])]:
       type==='packets'?packetColumns:commandColumns;
     const compact=result.rowFormat==='cells',withDetail=type!=='wide',head=element('tr'),append=document.createDocumentFragment();
     for(const [key,title] of cells)head.append(element('th',key==='time'?'history-time-cell':'',title));
     if(withDetail)head.append(element('th','','操作'));
-    const list=h('history-list'),table=list.firstElementChild,windowed=type==='wide'&&result.rows.length>200;
+    const list=h('history-list'),table=list.firstElementChild,windowed=type==='wide'&&((progressive&&result.rows.length>0)||result.rows.length>200);
     list.classList.toggle('history-windowed',windowed);
     table.style.width=windowed?(205+145*(cells.length-1))+'px':'';
     if(windowed)table.setAttribute('aria-rowcount',String(result.rows.length+1));else table.removeAttribute('aria-rowcount');
@@ -268,7 +294,7 @@ window.HistoryUI=(()=>{
       tr.append(td);append.append(tr);
     }
     if(!windowed)h('history-table-rows').replaceChildren(append);
-    h('history-page-label').textContent='第 '+page+' 页 · 本页 '+result.rows.length+' 条';
+    h('history-page-label').textContent='第 '+shownPage+' 页 · 本页 '+result.rows.length+' 条';
     if(type==='wide'){
       columnOffset=result.columnOffset||0;columnTotal=result.columnTotal||0;visibleColumns=result.columns?.length||0;
       h('history-column-label').textContent='参数列 '+(columnOffset+1)+'–'+(columnOffset+visibleColumns)+' / '+columnTotal;
@@ -280,18 +306,35 @@ window.HistoryUI=(()=>{
     controller?.abort();const request=controller=new AbortController(),token=++generation;
     loading=true;controls();h('history-query-error').textContent='';
     h('history-query-summary').textContent='正在查询…';
+    let partial=null;
     try{
       const started=performance.now();
       const wide=type==='wide',size=wide?Number(h('history-page-size').value):100;
-      const result=await HistoryRequests.json('query',{controller:request,timeout:size>500?38000:15000,body:{...values(),cursor:targetCursor,
-        size,compactRows:wide,columnSize:wide?columnSize:0,columnOffset:targetColumn}});
+      const progressive=wide&&size>500&&typeof ReadableStream!=='undefined';
+      const result=await HistoryRequests.json('query',{controller:request,timeout:size>500?38000:15000,
+        body:{...values(),cursor:targetCursor,size,compactRows:wide,columnSize:wide?columnSize:0,columnOffset:targetColumn,progressive},
+        onBatch:progressive?batch=>{
+          if(token!==generation)return;
+          if(!partial){
+            partial=batch;updateClock(batch);render(batch,true,targetPage);
+            h('history-query-summary').textContent='已显示首批结果，正在读取本页…';
+          }else{
+            for(const row of batch.rows)partial.rows.push(row);
+            h('history-list').firstElementChild.setAttribute('aria-rowcount',String(partial.rows.length+1));
+            h('history-page-label').textContent='第 '+targetPage+' 页 · 本页 '+partial.rows.length+' 条（加载中）';
+            virtualPage.last=-1;scheduleWindow();
+          }
+        }:null});
       if(token!==generation)return;
       cursor=targetCursor;page=targetPage;previous=targetPrevious;
-      updateClock(result);next=result.cursor||'';render(result);
+      next=result.cursor||'';
+      if(partial)h('history-page-label').textContent='第 '+page+' 页 · 本页 '+partial.rows.length+' 条';
+      else{updateClock(result);render(result);}
       h('history-query-summary').textContent='时间从早到晚 · '+Math.round(performance.now()-started)+' ms';
     }catch(error){
       if(token===generation){
-        if(error.name==='AbortError')h('history-query-summary').textContent='已取消等待';
+        if(partial){clearPage();controls();}
+        if(error.name==='AbortError')h('history-query-summary').textContent='已取消查询';
         else{h('history-query-summary').textContent='';h('history-query-error').textContent=error.message;}
       }
     }finally{if(token===generation){loading=false;controller=null;controls();}}

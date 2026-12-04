@@ -244,7 +244,8 @@ namespace TelemetryMonitor
             {
                 bool valueOnly = cells!=null && !workbook && quality.Values.Length==0;
                 bool matched=false;
-                reader.Open(frame.Data);
+                int[] needed=(quality.Values.Length>0||workbook)?indices:visibleIndices;
+                reader.Open(frame.Data,needed.Length==0||needed[needed.Length-1]<layout.Fields.Length/3);
                 for(int j=0;j<visibleIndices.Length;j++)
                 {
                     int i=visibleIndices[j];
@@ -282,7 +283,7 @@ namespace TelemetryMonitor
         }
 
         private static IEnumerable<List<CompactDatabaseFrame>> ParameterBatches(HistoryReader database, HistoryQuery query,
-            CompactHistoryCursor cursor, ICollection<long> layouts, int totalLayouts, ICollection<long> visibleLayouts, int batchSize)
+            CompactHistoryCursor cursor, ICollection<long> layouts, int totalLayouts, ICollection<long> visibleLayouts, int batchSize, int firstBatch=0)
         {
             long lower=query.AllTime?0:TimeBound(query.Start),upper=query.AllTime?DateTime.MaxValue.Ticks:TimeBound(query.End);
             var arguments=new List<string>{SqlNumber(upper),SqlNumber(Math.Max(lower,cursor.Ticks)),SqlNumber(lower>cursor.Ticks?0:cursor.Id)};
@@ -298,13 +299,15 @@ namespace TelemetryMonitor
                 data="CASE WHEN layout=ANY($"+SqlNumber(arguments.Count)+"::bigint[]) THEN data END";
             }
             string sql="SELECT id,ticks,layout,"+data+" FROM "+Schema+"parameters WHERE ticks<=$1 AND (ticks,id)>($2,$3)"+
-                filter+" ORDER BY ticks,id LIMIT "+SqlNumber(batchSize);
+                filter+" ORDER BY ticks,id LIMIT ";
             var args=arguments.ToArray();
             while(true)
             {
-                var batch=database.QueryFrames(sql,args);
+                int limit=firstBatch>0?Math.Min(firstBatch,batchSize):batchSize;
+                firstBatch=0;
+                var batch=database.QueryFrames(sql+SqlNumber(limit),args);
                 if(batch.Count!=0)yield return batch;
-                if(batch.Count<batchSize)yield break;
+                if(batch.Count<limit)yield break;
                 args[1]=SqlNumber(batch[batch.Count-1].Ticks);
                 args[2]=SqlNumber(batch[batch.Count-1].Id);
             }
@@ -312,7 +315,7 @@ namespace TelemetryMonitor
 
         // libpq is only used on the caller thread. Decode disjoint slices and emit in database order.
         private static IEnumerable<T[]> ProjectBatches<T>(IEnumerable<List<CompactDatabaseFrame>> batches,
-            Func<CompactCurveFrame,CompactDatabaseFrame,T> project, int framesPerWorker=96)
+            Func<CompactCurveFrame,CompactDatabaseFrame,T> project, int framesPerWorker=96, Action check=null)
         {
             int limit=Math.Min(3, Math.Max(1,Environment.ProcessorCount/2));
             var readers=Enumerable.Range(0,limit).Select(i=>new CompactCurveFrame()).ToArray();
@@ -322,7 +325,11 @@ namespace TelemetryMonitor
                 int workers=Math.Min(limit,Math.Max(1,batch.Count/framesPerWorker));
                 Action<int> decode=worker=>{
                     for(int i=batch.Count*worker/workers;i<batch.Count*(worker+1)/workers;i++)
-                        projected[i]=project(readers[worker],batch[i]);
+                    {
+                        if(check!=null)check();
+                        try{projected[i]=project(readers[worker],batch[i]);}
+                        finally{readers[worker].Close();}
+                    }
                 };
                 if(workers==1)decode(0);
                 else
@@ -343,11 +350,11 @@ namespace TelemetryMonitor
 
         internal IEnumerable<CompactHistoryHit> Scan(string root, HistoryStorageConfiguration settings, HistoryQuery query,
             CompactHistoryCursor cursor, IDictionary<string, HistoryWideColumn> columns, bool includeColumns, bool unlimited = false,
-            Action check = null, bool columnsOnly = false, HistoryColumnWindow window=null,long deadline=0, HistoryWideColumn[] workbookColumns=null)
+            Action check = null, bool columnsOnly = false, HistoryColumnWindow window=null,long deadline=0, HistoryWideColumn[] workbookColumns=null, System.Threading.CancellationToken token=default(System.Threading.CancellationToken), int firstBatch=0)
         {
             if (!settings.CanQuery) yield break;
             if(deadline==0&&!unlimited)deadline=HistoryPostgresClient.Deadline(query.Size>500?35:12);
-            using (var database = OpenReader(root, settings,deadline))
+            using (var database = OpenReader(root, settings,deadline,token))
             {
                 if (!database.HasTables()) yield break;
                 database.BeginSnapshot();
@@ -361,6 +368,7 @@ namespace TelemetryMonitor
                 {
                     foreach (var entry in layouts)
                     {
+                        token.ThrowIfCancellationRequested();
                         var layout=entry.Value;
                         if(!Includes(packet,layout.PacketId,layout.PacketName,true))continue;
                         var indices = Enumerable.Range(0, layout.Fields.Length).Where(i => ParameterMatches(query, layout.Fields[i])).ToArray();
@@ -403,9 +411,9 @@ namespace TelemetryMonitor
                     batch=Math.Min(batch,Math.Max(1,131072/width));
                     int framesPerWorker=Math.Max(8,Math.Min(96,8192/width));
                     int countParameters=0;
-                    var batches=ParameterBatches(database,query,cursor,mapping.Keys,layouts.Count,payloadLayouts,batch);
+                    var batches=ParameterBatches(database,query,cursor,mapping.Keys,layouts.Count,payloadLayouts,batch,firstBatch);
                     foreach(var page in ProjectBatches(batches,(reader,frame)=>ParameterHit(frame,layouts[frame.Layout],mapping[frame.Layout],
-                        visible[frame.Layout],quality,selected==null?0:selected.Length,positions==null?null:positions[frame.Layout],workbookColumns!=null,reader),framesPerWorker))
+                        visible[frame.Layout],quality,selected==null?0:selected.Length,positions==null?null:positions[frame.Layout],workbookColumns!=null,reader),framesPerWorker,token.CanBeCanceled?(Action)token.ThrowIfCancellationRequested:null))
                     {
                         foreach(var hit in page)
                         {

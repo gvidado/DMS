@@ -1,3 +1,4 @@
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -16,6 +17,72 @@ namespace TelemetryMonitor
         {internal string Username,Format="csv";internal DateTime Created;internal HistoryQuery Query;}
         private readonly object historyExportGate=new object();
         private readonly Dictionary<string,HistoryExportTicket> historyExportTickets=new Dictionary<string,HistoryExportTicket>();
+        private readonly object historyRequestGate=new object();
+        private readonly Dictionary<string,CancellationTokenSource> historyRequests=new Dictionary<string,CancellationTokenSource>();
+        private readonly Dictionary<string,DateTime> cancelledHistoryRequests=new Dictionary<string,DateTime>();
+
+        private static string HistoryRequestKey(Session session,string id)
+        {
+            Guid parsed;
+            if(!Guid.TryParseExact(id,"N",out parsed))throw new ArgumentException("历史请求编号无效");
+            return session.Token+parsed.ToString("N");
+        }
+
+        private void RunHistoryRequest(Session session,string id,Action<CancellationToken> work)
+        {
+            if(id.Length==0){work(CancellationToken.None);return;}
+            string key=HistoryRequestKey(session,id);
+            using(var source=new CancellationTokenSource())
+            {
+                lock(historyRequestGate)
+                {
+                    DateTime at;
+                    if(cancelledHistoryRequests.TryGetValue(key,out at)&&DateTime.UtcNow-at<TimeSpan.FromMinutes(1))return;
+                    if(historyRequests.Count>=32||historyRequests.ContainsKey(key))throw new InvalidOperationException("历史请求较多，请稍后重试");
+                    historyRequests.Add(key,source);
+                }
+                try{work(source.Token);}
+                catch(OperationCanceledException){if(!source.IsCancellationRequested)throw;}
+                finally{lock(historyRequestGate)historyRequests.Remove(key);}
+            }
+        }
+
+        private void CancelHistoryRequest(Session session,string id)
+        {
+            string key=HistoryRequestKey(session,id);
+            lock(historyRequestGate)
+            {
+                CancellationTokenSource source;
+                if(historyRequests.TryGetValue(key,out source)){source.Cancel();return;}
+                var now=DateTime.UtcNow;
+                foreach(var item in cancelledHistoryRequests.Where(item=>now-item.Value>=TimeSpan.FromMinutes(1)).ToArray())
+                    cancelledHistoryRequests.Remove(item.Key);
+                if(cancelledHistoryRequests.Count>=512)
+                    cancelledHistoryRequests.Remove(cancelledHistoryRequests.OrderBy(item=>item.Value).First().Key);
+                cancelledHistoryRequests[key]=now;
+            }
+        }
+
+        private void WriteHistoryStream(HttpListenerContext ctx,HistoryQuery query,CancellationToken token)
+        {
+            var response=ctx.Response;
+            bool started=false;
+            Action<object> emit=value=>{
+                var bytes=Encoding.UTF8.GetBytes(JsonFile.Encode(value)+"\n");
+                if(!started)
+                {
+                    response.ContentType="application/x-ndjson; charset=utf-8";
+                    response.SendChunked=true;started=true;
+                }
+                // Flush independent rows as they arrive. Browser content decoders can buffer gzip.
+                var output=response.OutputStream;
+                output.Write(bytes,0,bytes.Length);output.Flush();
+            };
+            try{historyStorage.StreamHistory(query,token,emit);}
+            catch(InvalidOperationException e){if(!started)throw;emit(new{error=e.Message});}
+            catch(FormatException){if(!started)throw;emit(new{error="历史参数记录格式无效"});}
+        }
+
         private void InitializeHistoryStorage()
         {
             try { historyStorage=new HistoryStorage(root); }
@@ -153,7 +220,26 @@ namespace TelemetryMonitor
             string path=ctx.Request.Url.AbsolutePath,method=ctx.Request.HttpMethod;if(!path.StartsWith("/api/history/",StringComparison.Ordinal))return false;
             if(historyStorage==null)throw new InvalidOperationException(historyStartupError);
             if(path=="/api/history/status"&&method=="GET"){Json(ctx.Response,historyStorage.Status(),200);return true;}
-            if(path=="/api/history/query"&&(method=="GET"||method=="POST")){DataJson(ctx,historyStorage.ReadHistory(method=="POST"?ReadHistoryBody(ctx.Request):ReadHistoryQuery(ctx.Request)));return true;}
+            if(path=="/api/history/cancel"&&method=="POST")
+            {
+                CancelHistoryRequest(session,Text(Body(ctx.Request),"requestId"));
+                Json(ctx.Response,new{ok=true},200);return true;
+            }
+            if(path=="/api/history/query"&&method=="GET"){DataJson(ctx,historyStorage.ReadHistory(ReadHistoryQuery(ctx.Request)));return true;}
+            if(path=="/api/history/query"&&method=="POST")
+            {
+                var body=Body(ctx.Request,4*1024*1024);
+                var query=ReadHistoryBody(body);
+                RunHistoryRequest(session,Text(body,"requestId"),token=>{
+                    if(HistoryTrue(HistoryQueryValue(body,"progressive")))WriteHistoryStream(ctx,query,token);
+                    else
+                    {
+                        var result=historyStorage.ReadHistory(query,token);
+                        token.ThrowIfCancellationRequested();DataJson(ctx,result);
+                    }
+                });
+                return true;
+            }
             if(path=="/api/history/curve"&&method=="POST")
             {
                 var body=Body(ctx.Request,4*1024*1024);
@@ -167,9 +253,12 @@ namespace TelemetryMonitor
                 bool single=rawY is string;
                 var y=single?new[]{(string)rawY}:collection==null||rawY is System.Collections.IDictionary
                     ?new string[0]:collection.Cast<object>().Select(item=>item as string??"").ToArray();
-                var result=historyStorage.ReadHistoryCurve(ReadHistoryBody(body),Text(body,"x").Trim(),y,
-                    Text(body,"xSource").Trim(),Text(body,"ySource").Trim(),tolerance,single);
-                DataJson(ctx,result);return true;
+                RunHistoryRequest(session,Text(body,"requestId"),token=>{
+                    var result=historyStorage.ReadHistoryCurve(ReadHistoryBody(body),Text(body,"x").Trim(),y,
+                        Text(body,"xSource").Trim(),Text(body,"ySource").Trim(),tolerance,single,token);
+                    token.ThrowIfCancellationRequested();DataJson(ctx,result);
+                });
+                return true;
             }
             if(path=="/api/history/options"&&method=="GET"){Json(ctx.Response,historyStorage.ReadHistoryOptions(Query(ctx.Request,"refresh")=="true",HistoryTrue(Query(ctx.Request,"legacy"))),200);return true;}
             if(path=="/api/history/export-ticket"&&method=="POST"){Json(ctx.Response,PrepareHistoryExport(ctx.Request,session),200);return true;}

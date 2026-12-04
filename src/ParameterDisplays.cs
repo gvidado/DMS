@@ -99,7 +99,7 @@ namespace TelemetryMonitor
             {
                 var request = JsonFile.Decode<ParameterViewportRequest>(JsonFile.Encode(Body(ctx.Request, 1024 * 1024)));
                 if (request == null || request.ids == null || request.ids.Length > 128 ||
-                    (request.trends != null && request.trends.Length > 128) || (request.seed != null && request.seed.Length > 128))
+                    (request.trends != null && request.trends.Length > 128) || (request.seed != null && request.seed.Length > 128) || (request.cursors!=null && request.cursors.Count>128))
                     throw new ArgumentException("每批最多读取128个参数");
                 var selection = auth.ResolveDisplaySelection(session, liveMonitor.Catalog);
                 DataJson(ctx, liveMonitor.ParameterViewportSnapshot(selection, request));

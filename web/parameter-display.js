@@ -129,7 +129,7 @@ window.ParameterDisplayUI = (() => {
     const p=app.definitions.get(id),r=(latestRows||new Map()).get(id);let status=r?.status||'待接收';
     if(!p)status='参数已失配';else if(!isActive(p))status='未启用布局';
     if(app.state&&(!app.connected||viewportUnavailable))status='连接中断';
-    const valid=p&&isActive(p);return{p,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':'',trend:valid?trends.get(id):null};
+    const valid=p&&isActive(p);return{p,status,value:valid?r?.value??'—':'—',time:valid?r?.time||'—':'—',hex:valid?r?.hexSource||'':'',trend:valid&&r?trends.get(id):null};
   }
   let latestRows=new Map(),lastConnected=null;
   const trends=new Map();
@@ -389,8 +389,17 @@ window.ParameterDisplayUI = (() => {
   });
   function setBusy(){for(const control of config.querySelectorAll('button,input,select'))control.disabled=busy;copyButton.disabled=busy||!currentBox();pasteButton.disabled=busy||!currentScreen()||!window.LayoutClipboard.has('parameter-box');arranger.sync();}
   $('pd-reload').addEventListener('click',async()=>{if(busy||(dirty&&!confirm('放弃本页未保存的修改，并重新载入？')))return;try{await load();toast('已载入保存的显示配置');}catch(e){$('pd-error').textContent=e.message;}});
-  let visibleEntries=[],requestedRows=new Map(),viewportBatches=[],viewportTimer=0,viewportRequest=null,viewportUnavailable=false,lastViewportFetch=-Infinity;
-  const seededTrends=new Set(), VIEWPORT_BATCH=128, REFRESH_MS=160, OVERSCAN=3;
+  let visibleEntries=[],requestedRows=new Map(),viewportTimer=0,viewportRequest=null,viewportUnavailable=false,lastViewportFetch=-Infinity;
+  const trendCursors=new Map(), VIEWPORT_BATCH=128, REFRESH_MS=160, OVERSCAN=3, COLD_TRENDS=256;
+  function trimTrends(){
+    let cold=0;
+    for(const id of trendCursors.keys())if(!requestedRows.get(id))cold++;
+    if(cold<=COLD_TRENDS)return;
+    for(const id of trendCursors.keys())if(!requestedRows.get(id)){
+      trendCursors.delete(id);trends.delete(id);
+      if(--cold<=COLD_TRENDS)break;
+    }
+  }
 
   function refreshVisibleValues(){if(!document.hidden)for(const entry of visibleEntries)updateCell(entry);}
   function scheduleVisibleRows(){
@@ -457,7 +466,7 @@ window.ParameterDisplayUI = (() => {
     if(ids.size===requestedRows.size&&[...ids].every(([id,chart])=>requestedRows.get(id)===chart))return;
     requestedRows=ids;
     for(const id of latestRows.keys())if(!ids.has(id))latestRows.delete(id);
-    for(const id of seededTrends)if(!ids.get(id)){seededTrends.delete(id);trends.delete(id);}
+    trimTrends();
     queueViewport(0);
   }
   function queueViewport(delay){
@@ -471,25 +480,26 @@ window.ParameterDisplayUI = (() => {
     const start=performance.now(),token={};viewportRequest=token;lastViewportFetch=start;
     const batches=[],selected=[...requestRows];
     for(let i=0;i<selected.length;i+=VIEWPORT_BATCH){
-      const entries=selected.slice(i,i+VIEWPORT_BATCH),previous=viewportBatches[batches.length];
+      const entries=selected.slice(i,i+VIEWPORT_BATCH);
       const ids=entries.map(entry=>entry[0]),chartIds=entries.filter(entry=>entry[1]).map(entry=>entry[0]);
-      const seed=chartIds.filter(id=>!seededTrends.has(id)||!previous?.trends.has(id));
-      batches.push({ids,trends:chartIds,seed,cursor:previous?.cursor});
+      const cursors=Object.fromEntries(chartIds.filter(id=>trendCursors.has(id)).map(id=>[id,trendCursors.get(id)]));
+      const seed=chartIds.filter(id=>!trendCursors.has(id));
+      batches.push({ids,trends:chartIds,cursors,seed});
     }
     try{
       const results=await Promise.all(batches.map(body=>api('parameter-displays/viewport',body)));
       if(viewportRequest!==token||app.user!==user)return;
       viewportUnavailable=false;
-      viewportBatches=results.map((result,i)=>{
+      results.forEach((result,i)=>{
         const batch=batches[i];
         for(const row of result.rows)if(requestedRows.has(row.id))latestRows.set(row.id,row);
-        for(const id of batch.trends)if(requestedRows.get(id)){
-          if(result.trendReset||batch.seed.includes(id))trends.delete(id);
-          seededTrends.add(id);
-        }
+        for(const id of result.trendCleared||[])if(requestedRows.get(id))trends.delete(id);
         TrendSeries.apply(trends,result.trendUpdates.filter(item=>requestedRows.get(item.id)),false);
-        return {cursor:result.trendCursor,trends:new Set(batch.trends)};
+        for(const id of batch.trends)if(requestedRows.get(id)){
+          trendCursors.delete(id);trendCursors.set(id,result.trendCursor);
+        }
       });
+      trimTrends();
       refreshVisibleValues();
     }catch{
       if(viewportRequest===token){viewportUnavailable=true;refreshVisibleValues();}
@@ -519,7 +529,7 @@ window.ParameterDisplayUI = (() => {
     for(const frame of [viewportFrame,positionFrame,restoreFrame,rowFrame])if(frame)cancelAnimationFrame(frame);
     viewportFrame=positionFrame=restoreFrame=rowFrame=0;
     cancelAnimationFrame(chartFrame);chartFrame=0;pendingCharts.clear();
-    clearTimeout(viewportTimer);viewportRequest=null;viewportBatches=[];requestedRows.clear();seededTrends.clear();visibleEntries=[];viewportUnavailable=false;lastViewportFetch=-Infinity;
+    clearTimeout(viewportTimer);viewportRequest=null;requestedRows.clear();trendCursors.clear();visibleEntries=[];viewportUnavailable=false;lastViewportFetch=-Infinity;
     restoringPosition=false;positionUser='';monitorPositions.clear();monitorCatalog=editorCatalog=monitorScreen=lastRows=null;latestRows.clear();trends.clear();
     epoch++;saved=draft=null;screenId=editingId=boxId='';monitorStamp=editorStamp='';dirty=false;busy=false;polling=false;pollAt=0;inspectorOpen=false;drag=null;
     cells.clear();editorCells.clear();$('pd-monitor-canvas').replaceChildren();$('pd-editor-canvas').replaceChildren();$('pd-screen-tabs').replaceChildren();$('pd-inspector').classList.add('hidden');app.selectionTarget=null;setBusy();if($('parameter-dialog').open)$('parameter-dialog').close();

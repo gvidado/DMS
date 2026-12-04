@@ -1,3 +1,4 @@
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -10,8 +11,9 @@ namespace TelemetryMonitor
         private readonly Stack<HistoryReader> idleReaders = new Stack<HistoryReader>();
         private bool readersClosed;
 
-        private HistoryReader OpenReader(string root, HistoryStorageConfiguration settings,long deadline=0)
+        private HistoryReader OpenReader(string root, HistoryStorageConfiguration settings,long deadline=0, CancellationToken token=default(CancellationToken))
         {
+            token.ThrowIfCancellationRequested();
             lock (readerGate)
             {
                 while (idleReaders.Count > 0)
@@ -19,11 +21,11 @@ namespace TelemetryMonitor
                     var reader = idleReaders.Pop();
                     if (reader.Revision == settings.Revision &&
                         Stopwatch.GetTimestamp() - reader.ReturnedAt < 45L * Stopwatch.Frequency)
-                    {reader.Deadline=deadline;return reader;}
+                    {reader.Deadline=deadline;reader.Token=token;return reader;}
                     reader.Close();
                 }
             }
-            return new HistoryReader(this, new HistoryPostgresClient(root, settings), settings.Revision){Deadline=deadline};
+            return new HistoryReader(this, new HistoryPostgresClient(root, settings, true), settings.Revision){Deadline=deadline, Token=token};
         }
 
         private void ReturnReader(HistoryReader reader)
@@ -56,6 +58,7 @@ namespace TelemetryMonitor
             private bool healthy = true, ready, packetMetadata, transaction;
             internal readonly string Revision;
             internal long ReturnedAt,Deadline;
+            internal CancellationToken Token;
             // A reader is leased to one request at a time. Layout hashes identify immutable field definitions.
             internal Dictionary<string,string[][]> LayoutFields=new Dictionary<string,string[][]>(StringComparer.Ordinal);
 
@@ -67,7 +70,7 @@ namespace TelemetryMonitor
                 try
                 {
                     long statement=HistoryPostgresClient.Deadline(15);
-                    return database.QueryRead(sql,Deadline==0?statement:Math.Min(Deadline,statement),arguments);
+                    return database.QueryRead(sql,Deadline==0?statement:Math.Min(Deadline,statement),Token,arguments);
                 }
                 catch { healthy = false; throw; }
             }
@@ -77,7 +80,7 @@ namespace TelemetryMonitor
                 try
                 {
                     long statement=HistoryPostgresClient.Deadline(15);
-                    return database.QueryFrames(sql,Deadline==0?statement:Math.Min(Deadline,statement),arguments);
+                    return database.QueryFrames(sql,Deadline==0?statement:Math.Min(Deadline,statement),Token,arguments);
                 }
                 catch { healthy = false; throw; }
             }
@@ -110,6 +113,7 @@ namespace TelemetryMonitor
                     catch (InvalidOperationException) { healthy=false; }
                     finally { transaction = false; }
                 }
+                Token=CancellationToken.None;
                 if (healthy) store.ReturnReader(this);
                 else Close();
             }

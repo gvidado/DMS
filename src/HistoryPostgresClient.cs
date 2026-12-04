@@ -1,3 +1,4 @@
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -92,13 +93,16 @@ namespace TelemetryMonitor
         internal List<Dictionary<string,string>> QueryRead(string sql,long deadline,params string[] arguments)
         {return Execute(sql,arguments,deadline);}
 
+        internal List<Dictionary<string,string>> QueryRead(string sql,long deadline,CancellationToken token,params string[] arguments)
+        {return ExecuteResult(sql,arguments,deadline,0,ReadTextRows,token);}
+
         internal List<Dictionary<string,string>> Execute(string sql,object[] arguments,long deadline=0)
         { return ExecuteResult(sql, arguments, deadline, 0, ReadTextRows); }
 
-        internal List<CompactDatabaseFrame> QueryFrames(string sql, long deadline, params string[] arguments)
-        { return ExecuteResult(sql, arguments, deadline, 1, ReadFrames); }
+        internal List<CompactDatabaseFrame> QueryFrames(string sql, long deadline, CancellationToken token, params string[] arguments)
+        { return ExecuteResult(sql, arguments, deadline, 1, ReadFrames, token); }
 
-        private T ExecuteResult<T>(string sql, object[] arguments, long deadline, int resultFormat, Func<IntPtr,long,T> materialize)
+        private T ExecuteResult<T>(string sql, object[] arguments, long deadline, int resultFormat, Func<IntPtr,long,T> materialize, CancellationToken token=default(CancellationToken))
         {
             var values=new IntPtr[arguments.Length];IntPtr query=Utf8(sql),result=IntPtr.Zero;
             try
@@ -115,11 +119,17 @@ namespace TelemetryMonitor
                 }
                 if(deadline!=0)
                 {
+                    token.ThrowIfCancellationRequested();
                     CheckDeadline(deadline);
                     if(PQsetnonblocking(connection,1)!=0||
                         (arguments.Length==0&&resultFormat==0?PQsendQuery(connection,query):PQsendQueryParams(connection,query,arguments.Length,IntPtr.Zero,values,lengths,formats,resultFormat))!=1)
                         throw new InvalidOperationException("历史数据库读取失败："+Read(PQerrorMessage(connection)).Trim());
-                    result=ReadAvailableResult(deadline);
+                    try{result=ReadAvailableResult(deadline,token);}
+                    catch(OperationCanceledException)
+                    {
+                        Cancel(300);
+                        throw;
+                    }
                 }
                 else if(cancellation!=IntPtr.Zero)
                 {
@@ -147,7 +157,7 @@ namespace TelemetryMonitor
                 }
                 return materialize(result,deadline);
             }
-            finally{if(result!=IntPtr.Zero){PQclear(result);if(cancellation!=IntPtr.Zero){IntPtr rest;while((rest=PQgetResult(connection))!=IntPtr.Zero)PQclear(rest);}}Marshal.FreeHGlobal(query);foreach(var p in values)if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
+            finally{if(result!=IntPtr.Zero){PQclear(result);if(deadline==0&&cancellation!=IntPtr.Zero){IntPtr rest;while((rest=PQgetResult(connection))!=IntPtr.Zero)PQclear(rest);}}Marshal.FreeHGlobal(query);foreach(var p in values)if(p!=IntPtr.Zero)Marshal.FreeHGlobal(p);}
         }
         private static List<Dictionary<string,string>> ReadTextRows(IntPtr result, long deadline)
         {
@@ -184,7 +194,7 @@ namespace TelemetryMonitor
         }
         private static long ReadBinaryInt64(IntPtr result, int row, int column)
         { return System.Net.IPAddress.NetworkToHostOrder(Marshal.ReadInt64(PQgetvalue(result,row,column))); }
-        private IntPtr ReadAvailableResult(long deadline)
+        private IntPtr ReadAvailableResult(long deadline,CancellationToken token)
         {
             IntPtr result=IntPtr.Zero;
             int socket=PQsocket(connection);
@@ -193,6 +203,7 @@ namespace TelemetryMonitor
             {
                 while(true)
                 {
+                    token.ThrowIfCancellationRequested();
                     CheckDeadline(deadline);
                     int remaining=PQflush(connection);
                     if(remaining<0||PQconsumeInput(connection)!=1)
@@ -209,7 +220,7 @@ namespace TelemetryMonitor
                     // more data to read. Wait for the socket, bounded by the query deadline.
                     long ticksLeft=deadline-Stopwatch.GetTimestamp();
                     if(ticksLeft<=0)continue;
-                    int timeout=Math.Max(1,(int)Math.Min(200,ticksLeft*1000.0/Stopwatch.Frequency));
+                    int timeout=Math.Max(1,(int)Math.Min(token.CanBeCanceled?40:200,ticksLeft*1000.0/Stopwatch.Frequency));
                     poll.Events=remaining==0?NormalRead:(short)(NormalRead|NormalWrite);
                     if(socket==-1||WSAPoll(ref poll,1,timeout)<0)System.Threading.Thread.Sleep(2);
                 }

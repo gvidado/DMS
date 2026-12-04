@@ -1,3 +1,4 @@
+using System.Threading;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -158,16 +159,16 @@ namespace TelemetryMonitor
                 Convert.ToString(sample["valueKind"]), Convert.ToString(sample["quality"]));
         }
 
-        private IEnumerable<Dictionary<string,object>> LegacyCurveRows(HistoryQuery query)
+        private IEnumerable<Dictionary<string,object>> LegacyCurveRows(HistoryQuery query,CancellationToken token)
         {
             HistoryStorageConfiguration settings;lock(gate)settings=configuration;
             if(!settings.DatabaseEnabled)throw new InvalidOperationException("旧 PostgreSQL 查询未启用");
-            using(var database=new HistoryPostgresClient(root,settings))
+            using(var database=new HistoryPostgresClient(root,settings,token.CanBeCanceled))
             {
                 database.Query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
                 do
                 {
-                    var page=(Dictionary<string,object>)QueryHistoryCore(database,query,false);
+                    var page=(Dictionary<string,object>)QueryHistoryCore(database,query,false,token);
                     foreach(var row in (Dictionary<string,object>[])page["rows"])yield return row;
                     query.Cursor=Convert.ToString(page["cursor"]);
                 }while(query.Cursor.Length>0);
@@ -175,7 +176,7 @@ namespace TelemetryMonitor
             }
         }
 
-        internal object ReadHistoryCurve(HistoryQuery query,string x,string[] y,string xSource,string ySource,int tolerance,bool single)
+        internal object ReadHistoryCurve(HistoryQuery query,string x,string[] y,string xSource,string ySource,int tolerance,bool single,CancellationToken token=default(CancellationToken))
         {
             if(String.IsNullOrWhiteSpace(query.Start)||String.IsNullOrWhiteSpace(query.End))
                 throw new ArgumentException("请指定绘图的开始和结束时间");
@@ -194,7 +195,7 @@ namespace TelemetryMonitor
             query.Validate();
             long start=DateTime.Parse(query.Start,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal).Ticks;
             long end=DateTime.Parse(query.End,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal).Ticks;
-            if(!querySlots.WaitOne(0))throw new InvalidOperationException("历史查询较多，请稍后重试");
+            TakeQuerySlot(token);
             try
             {
                 // Bound the combined display size without removing any selected series.
@@ -203,11 +204,12 @@ namespace TelemetryMonitor
                 var stopwatch=Stopwatch.StartNew();
                 Action check=()=>
                 {
+                    token.ThrowIfCancellationRequested();
                     if(stopwatch.Elapsed.TotalSeconds>35)throw new InvalidOperationException("绘图查询用时较长，请缩短时间范围后再试");
                 };
                 if (query.Legacy)
                 {
-                    foreach (var row in LegacyCurveRows(query))
+                    foreach (var row in LegacyCurveRows(query,token))
                     {
                         check();
                         long ticks=Int64.Parse(Convert.ToString(row["eventTicks"]),CultureInfo.InvariantCulture);
@@ -222,7 +224,7 @@ namespace TelemetryMonitor
                     for (int i = 0; i < references.Length; i++) axes.Add(references[i], i);
                     int horizontalIndex = -1;
                     if (x.Length != 0 && !axes.TryGetValue(x, out horizontalIndex)) axes.Add(x, horizontalIndex = axes.Count);
-                    compactHistory.VisitCurveFrames(root, ActiveHistorySettings, query, axes, horizontalIndex, curves, check);
+                    compactHistory.VisitCurveFrames(root, ActiveHistorySettings, query, axes, horizontalIndex, curves, check, token);
                 }
                 var series=references.Select((reference,index)=>HistoryCurveSeries.Finish(reference,curves[index])).ToArray();
                 if(single)return series[0];
