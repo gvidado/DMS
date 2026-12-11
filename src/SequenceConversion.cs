@@ -125,7 +125,7 @@ namespace TelemetryMonitor
                         || (before.Length==0&&!String.IsNullOrWhiteSpace(row.Condition));
                     var commandCandidates=parameter?new List<string>():match(before);
                     var descriptionCandidates=match(row.Description??"")
-                        .Where(code=>Regex.IsMatch(code,@"^(BC[0-9]+|YKE[0-9]+|PSS[0-9]+|ZK[0-9]+)$",RegexOptions.IgnoreCase)).ToList();
+                        .Where(code=>Regex.IsMatch(code,@"^(BC|YKE|YKM|PSS|ZK)[0-9]+$",RegexOptions.IgnoreCase)).ToList();
                     string status="",reason="";bool warning=false;
                     if(pause)row.Keyword="PLUSE";
                     var missing=Regex.Matches(before,@"(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?<code>(?:YKE|YKM)[0-9]*)(?![A-Za-z0-9_])",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)
@@ -168,7 +168,7 @@ namespace TelemetryMonitor
                             if(row.CellErrors!=null)row.CellErrors.Remove("Command");
                             if(keyword=="TEXT")row.Keyword="";
                             status=before.Length==0?"已补填":"已从说明替换";
-                            reason="指令列为空或未命中；说明列包含唯一库内BC/YKE/PSS/ZK编号，已填入指令列，无需“发送”字样";
+                            reason="指令列为空或未命中；说明列包含唯一库内BC/YKE/YKM/PSS/ZK编号，已填入指令列，无需“发送”字样";
                         }
                         catch(ArgumentException ex){row.Keyword="TEXT";status="已设为TEXT";warning=true;reason=ex.Message;}
                     }

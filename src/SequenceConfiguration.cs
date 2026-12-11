@@ -74,7 +74,7 @@ namespace TelemetryMonitor
                     string[] endpoints=s.Destinations;
                     if(sending&&sendSettings!=null)
                     {
-                        try{endpoints=CommandTransmitter.ResolveRoutes(sendSettings,s.Destinations).Select(
+                        try{endpoints=CommandTransmitter.ResolveRoutes(sendSettings,s.Destinations,s.AddDefaultMulticast).Select(
                             route=>route.DestinationIP+":"+route.DestinationPort+(route.UseMulticast?"（组播）":"")).ToArray();}
                         catch(ArgumentException e){warnings.Add("第"+s.Row.Row+"行发送路由："+e.Message);}
                     }
@@ -215,6 +215,7 @@ namespace TelemetryMonitor
                         var entry=ResolveCommandCode(step.Code);step.CommandNumber=entry.Number;step.CommandName=entry.Name;
                         var category=entry.Categories.FirstOrDefault(c=>"TC."+c.Code==step.Code);step.AllDestinations=category==null;step.SendCode=step.Code.Substring(3);
                         step.Destinations=(category==null?entry.DestinationIPs:category.DestinationIPs).ToArray();if(step.Destinations.Length==0)throw new ArgumentException("指令没有配置目的IP");
+                        step.AddDefaultMulticast=ObservedCommands.UsesDefaultMulticast(entry,category,step.Destinations);
                         step.CommandSignature=SequenceCommandSignature(step,entry);
                     }
                     if(row.Command.Length==0 && row.Condition.Length==0 && row.Keyword!="PAR" && row.Keyword!="CHANGE")throw new ArgumentException("没有指令或判读要求；纯说明请使用TEXT");

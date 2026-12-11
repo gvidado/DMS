@@ -16,6 +16,7 @@ namespace TelemetryMonitor
         internal const string MulticastAddress="224.10.2.24";
         internal const int MulticastPort=31100;
         public string SourceIP="";
+        public bool AddMulticastForBcAndInjection=true;
         public List<CommandSendRoute> Routes=new List<CommandSendRoute>{
             new CommandSendRoute{DestinationIP="192.168.1.111",SourcePort=53333,DestinationPort=31000},
             new CommandSendRoute{DestinationIP="192.168.1.112",SourcePort=53335,DestinationPort=31000},
@@ -33,7 +34,7 @@ namespace TelemetryMonitor
         }
     }
     internal sealed class CommandSendDefinition
-    {public long Number,Revision;public string Code,Name,Hex;public byte[] Payload;public string[] Destinations;}
+    {public long Number,Revision;public string Code,Name,Hex;public byte[] Payload;public string[] Destinations;public bool AddDefaultMulticast;}
     internal sealed class CommandSendPlan
     {public string Token,Username,ConfigurationRevision,SourceIP;public DateTime Created;public CommandSendDefinition Command;public CommandSendRoute[] Routes;}
     internal sealed class CommandTransmissionRecord
@@ -41,14 +42,20 @@ namespace TelemetryMonitor
 
     public sealed partial class ObservedCommands
     {
+        internal static bool UsesDefaultMulticast(ObservedCommand entry,CommandCategory category,string[] destinations)
+        {
+            if(category!=null)return category.Kind=="BC"||IsInjectionKind(category.Kind);
+            return entry.Categories.Any(c=>(c.Kind=="BC"||IsInjectionKind(c.Kind))&&c.DestinationIPs.Any(destinations.Contains));
+        }
+
         internal CommandSendDefinition ReadForSending(long number,string code,string[] selected,bool boundAllDestinations=false)
         {
             lock(gate)
             {
                 if(!ready)throw new InvalidOperationException(error);var entry=configuration.Commands.FirstOrDefault(c=>c.MatchesNumber(number));if(entry==null)throw new ArgumentException("指令已不存在，请重新选择");
-                code=(code??"").Trim().ToUpperInvariant();string[] allowed;
+                code=(code??"").Trim().ToUpperInvariant();string[] allowed;CommandCategory category=null;
                 if(boundAllDestinations)allowed=entry.DestinationIPs.ToArray();
-                else if(code.Length>0){var category=entry.Categories.FirstOrDefault(c=>c.Code==code);if(category==null)throw new ArgumentException("该编号与所选指令不符，请重新选择");allowed=category.DestinationIPs.ToArray();}
+                else if(code.Length>0){category=entry.Categories.FirstOrDefault(c=>c.Code==code);if(category==null)throw new ArgumentException("该编号与所选指令不符，请重新选择");allowed=category.DestinationIPs.ToArray();}
                 else allowed=entry.DestinationIPs.Where(ip=>!entry.Categories.Any(c=>c.DestinationIPs.Contains(ip))).ToArray();
                 if(allowed.Length==0)throw new ArgumentException("所选指令无有效目的IP");
                 string[] destinations=selected==null?allowed:selected.Distinct().ToArray();if(destinations.Length==0 || destinations.Any(ip=>!allowed.Contains(ip)))throw new ArgumentException("只能选择该指令已配置的目的IP");
@@ -56,7 +63,7 @@ namespace TelemetryMonitor
                 if(!String.IsNullOrEmpty(entry.FormatIssue))throw new ArgumentException(entry.Name+"："+entry.FormatIssue);
                 if(entry.STC&&entry.InterfaceBytes!=0&&payload.Length>=24&&entry.InterfaceBytes!=CommandEnvelope.InterfaceTypeBytes((ushort)(payload[20]|payload[21]<<8)))throw new ArgumentException("旧STC接口类型长度不符合功能ID规则，请更正后重新入库；原始源码保留");
                 payload=CommandEnvelope.PrepareForSending(payload);
-                return new CommandSendDefinition{Number=entry.Number,Revision=revision,Code=code,Name=entry.Name,Hex=BitConverter.ToString(payload).Replace('-',' '),Payload=payload,Destinations=destinations};
+                return new CommandSendDefinition{Number=entry.Number,Revision=revision,Code=code,Name=entry.Name,Hex=BitConverter.ToString(payload).Replace('-',' '),Payload=payload,Destinations=destinations,AddDefaultMulticast=UsesDefaultMulticast(entry,category,destinations)};
             }
         }
     }
@@ -88,14 +95,15 @@ namespace TelemetryMonitor
             if(value==null)throw new ArgumentException("缺少指令发送配置");value=Clone(value);value.Validate();
             lock(gate){if(expected!=revision)throw new InvalidOperationException("发送配置已变化，请重新载入后保存");JsonFile.Save(path,value);configuration=value;revision=Guid.NewGuid().ToString("N");error="";plans.Clear();}
         }
-        internal static CommandSendRoute[] ResolveRoutes(CommandSendConfiguration settings,IEnumerable<string> targets)
+        internal static CommandSendRoute[] ResolveRoutes(CommandSendConfiguration settings,IEnumerable<string> targets,bool addDefaultMulticast)
         {
+            addDefaultMulticast=addDefaultMulticast&&settings.AddMulticastForBcAndInjection;
             var resolved=new List<CommandSendRoute>();
             foreach(string target in targets)
             {
                 var route=settings.Routes.FirstOrDefault(r=>r.DestinationIP==target);
                 if(route==null)throw new ArgumentException("目的IP "+target+"尚未配置发送/接收端口，请先到指令配置添加");
-                bool multicast=route.UseMulticast||route.DestinationIP==CommandSendConfiguration.MulticastAddress;
+                bool multicast=route.DestinationIP==CommandSendConfiguration.MulticastAddress||(!addDefaultMulticast&&route.UseMulticast);
                 string destination=multicast?CommandSendConfiguration.MulticastAddress:target;
                 int port=multicast?CommandSendConfiguration.MulticastPort:route.DestinationPort;
                 var existing=resolved.FirstOrDefault(r=>r.DestinationIP==destination&&r.DestinationPort==port);
@@ -106,6 +114,11 @@ namespace TelemetryMonitor
                 }
                 resolved.Add(new CommandSendRoute{DestinationIP=destination,DestinationPort=port,SourcePort=route.SourcePort,UseMulticast=multicast});
             }
+            // A command with several unicast targets still needs only one group datagram.
+            // An explicit group route takes precedence over the first selected target's source port.
+            if(addDefaultMulticast&&resolved.Count>0&&!resolved.Any(r=>r.UseMulticast))
+                resolved.Add(new CommandSendRoute{DestinationIP=CommandSendConfiguration.MulticastAddress,
+                    DestinationPort=CommandSendConfiguration.MulticastPort,SourcePort=resolved[0].SourcePort,UseMulticast=true});
             return resolved.ToArray();
         }
 
@@ -129,7 +142,7 @@ namespace TelemetryMonitor
             {
                 if(error.Length>0)throw new InvalidOperationException(error);string issue=LocalError(configuration.SourceIP);if(issue.Length>0)throw new ArgumentException(issue);
                 var definition=commands.ReadForSending(step.CommandNumber,step.SendCode,null,step.AllDestinations);
-                ResolveRoutes(configuration,definition.Destinations);
+                ResolveRoutes(configuration,definition.Destinations,definition.AddDefaultMulticast);
             }
         }
         internal object Preview(string username,long number,string code,string[] selected,bool boundAllDestinations=false)
@@ -138,7 +151,7 @@ namespace TelemetryMonitor
             {
                 if(error.Length>0)throw new InvalidOperationException(error);
                 var command=commands.ReadForSending(number,code,selected,boundAllDestinations);
-                var routes=ResolveRoutes(configuration,command.Destinations);
+                var routes=ResolveRoutes(configuration,command.Destinations,command.AddDefaultMulticast);
                 foreach(string key in plans.Where(p=>(DateTime.UtcNow-p.Value.Created).TotalMinutes>2).Select(p=>p.Key).ToArray())plans.Remove(key);
                 foreach(string key in plans.Where(p=>p.Value.Username==username).OrderByDescending(p=>p.Value.Created).Skip(7).Select(p=>p.Key).ToArray())plans.Remove(key);
                 if(plans.Count>=64)throw new InvalidOperationException("当前发送预览较多，请稍后重试");

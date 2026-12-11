@@ -44,7 +44,7 @@ namespace TelemetryMonitor
         public SequencePredicate Predicate;
         public double Timeout,Delay;
         public string TimeAnchor="";
-        public bool FromStart,Hold,Inside,AllDestinations,LaunchJudgment,IgnoredJudgment;
+        public bool FromStart,Hold,Inside,AllDestinations,LaunchJudgment,IgnoredJudgment,AddDefaultMulticast;
         public int Pair=-1;
         public long CommandNumber;
         public string Code="",SendCode="",CommandName="",CommandSignature="",Mode="";
