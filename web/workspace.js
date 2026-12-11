@@ -14,7 +14,7 @@ window.WorkspaceUI = (() => {
       ['decoders','解码配置','导入遥测表，配置需要识别和解码的SPP包。','◇'],
       ['parameter-displays','参数显示配置','管理显示画面，配置多个参数框的位置、尺寸与显示内容。','▦'],
       ['judgments','判读配置','常态化规则、Excel导入、TC指令代号绑定。','≡'],
-      ['history-config','历史存储配置','设置本机历史库目录及旧库查询。','▤']]},
+      ['history-config','历史存储配置','设置 PostgreSQL 连接和数据库保存启停。','▤']]},
     {name:'本地检验', icon:'⇄', description:'检验抓包、模拟收发，使用时间计算与根数转换工具。', items:[
       ['captures','文件检验','检查pcapng报文，查看统计与完整异常原文。','▤'],
       ['network','回放模拟','按抓包时间进行UDP回放，验证真实收发。','⇄'],

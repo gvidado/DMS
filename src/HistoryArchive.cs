@@ -16,6 +16,10 @@ namespace TelemetryMonitor
         public List<string> ArchiveRoots=new List<string>();
         public List<HistoryExperiment> Experiments=new List<HistoryExperiment>();
     }
+    internal sealed class HistoryRecordingPreference
+    {
+        public bool? Enabled;
+    }
     internal sealed partial class HistoryStorage : IDisposable
     {
         private readonly string root,stateDirectory;
@@ -31,6 +35,8 @@ namespace TelemetryMonitor
         private string archiveError="",lastArchive="",pendingAt="";
         private readonly string boot=Guid.NewGuid().ToString("N");
         private long ordinal;
+        private volatile int recordingOverride=-1;
+        private long recordingSince;
         private readonly Semaphore querySlots=new Semaphore(4,4);
         internal event Action<string> StorageFault;
         private const long QueueLimit=128L*1024*1024;
@@ -41,24 +47,35 @@ namespace TelemetryMonitor
             root=directory;stateDirectory=Path.Combine(root,"data","history-state");Directory.CreateDirectory(stateDirectory);
             string path=Path.Combine(root,"config","history-storage.json");configuration=File.Exists(path)?JsonFile.Load<HistoryStorageConfiguration>(path):new HistoryStorageConfiguration();configuration.Validate();
             string state=Path.Combine(stateDirectory,"state.json");local=File.Exists(state)?JsonFile.Load<HistoryLocalState>(state):new HistoryLocalState();
+            if(File.Exists(RecordingPreferencePath))
+            {
+                var preference=JsonFile.Load<HistoryRecordingPreference>(RecordingPreferencePath);
+                if(preference==null||!preference.Enabled.HasValue)throw new InvalidOperationException("数据库保存启停状态无效");
+                recordingOverride=preference.Enabled.Value?1:0;
+            }
             string pendingPath=Path.Combine(stateDirectory,"pending-settings.json");if(File.Exists(pendingPath)){pending=JsonFile.Load<HistoryStorageConfiguration>(pendingPath);pending.Validate();ApplyPending(true);}
             archiveThread=new Thread(ArchiveLoop){IsBackground=true,Name="PostgreSQL history writer"};archiveThread.Start();
         }
-        internal bool RecordingEnabled { get { return configuration.RecordingEnabled; } }
+        private string RecordingPreferencePath { get { return Path.Combine(stateDirectory,"recording.json"); } }
+        internal bool RecordingEnabled
+        {
+            get { var settings=configuration;int mode=recordingOverride;return mode<0?settings.RecordingEnabled:mode>0&&settings.CanQuery; }
+        }
         internal HistoryStorageConfiguration Configuration {get{HistoryStorageConfiguration value;lock(gate)value=pending??configuration;return HistoryJson.Decode<HistoryStorageConfiguration>(HistoryJson.Encode(value));}}
         private HistoryStorageConfiguration ActiveHistorySettings { get { return configuration; } }
         internal HistoryRecord Record(string kind,EventStamp stamp)
         {
             return new HistoryRecord{Kind=kind,Boot=boot,TimeBasis=stamp.Basis,
-                ObservedTicks=stamp.ObservedUtc.Ticks,ReceivedTicks=stamp.ReceivedUtc.Ticks,
+                ObservedTicks=stamp.ObservedUtc.Ticks,ReceivedTicks=stamp.ReceivedUtc.Ticks,MonotonicTicks=stamp.Monotonic,
                 Ordinal=Interlocked.Increment(ref ordinal)};
         }
         internal void Enqueue(HistoryRecord record)
         {
-
             lock(gate)
             {
                 if(closed)throw new InvalidOperationException("历史归档正在关闭");
+                // A datagram processed after a rapid stop/restart still belongs to its original receive time.
+                if(!RecordingEnabled||(record.MonotonicTicks>0&&record.MonotonicTicks<recordingSince))return;
                 if(archiveError.Length>0)throw new IOException(archiveError);
                 if(queuedBytes>QueueLimit)
                 {
@@ -73,6 +90,30 @@ namespace TelemetryMonitor
                 queuedBytes=nextBytes;
                 queuedRecords++;
                 if(notify)wake.Set();
+            }
+        }
+        internal object SetRecording(bool enabled)
+        {
+            lock(settingsGate)
+            {
+                if(closed)throw new InvalidOperationException("历史归档正在关闭");
+                if(enabled&&!configuration.CanQuery)throw new InvalidOperationException("请先保存 PostgreSQL 连接配置，待生效后启动保存");
+                int mode=enabled?1:0;
+                if(recordingOverride==mode)return Status();
+                if(enabled&&!RecordingEnabled)
+                {
+                    var server=ReadPostgresConnectionInfo(configuration);
+                    if(server["schema_ready"]!="t"&&server["can_create"]!="t")
+                        throw new InvalidOperationException("数据库连接正常，当前账号缺少创建历史表所需的权限");
+                }
+                JsonFile.Save(RecordingPreferencePath,new HistoryRecordingPreference{Enabled=enabled});
+                lock(gate)
+                {
+                    if(enabled&&!RecordingEnabled)recordingSince=Stopwatch.GetTimestamp();
+                    recordingOverride=mode;
+                }
+                wake.Set();
+                return Status();
             }
         }
         internal void SaveConfiguration(HistoryStorageConfiguration value,string password,bool monitoring,string expectedRevision)
@@ -119,11 +160,15 @@ namespace TelemetryMonitor
         }
         internal object Status()
         {
-            lock(gate)return new{enabled=configuration.RecordingEnabled,permanent=true,storage="postgresql",
-                databaseEnabled=configuration.CanQuery,pending=pending!=null,pendingAt,
-                queued=queue.Count,queuedBytes,received=queuedRecords,archivedEvents,archivedSegments,lastArchivedOrdinal,lastArchive,archiveError,
-                parameterDefinitionsRevision=Interlocked.Read(ref historyDefinitionGeneration),
-                timing=new{clock="UTC + Stopwatch",monotonicFrequency=System.Diagnostics.Stopwatch.Frequency,boot,accuracyVerified=false,note="时间戳分辨率不等同实际时钟误差；精度需现场校验"}};
+            lock(gate)
+            {
+                bool enabled=RecordingEnabled;
+                return new{enabled,draining=!enabled&&queue.Count>0,permanent=true,storage="postgresql",
+                    databaseEnabled=configuration.CanQuery,pending=pending!=null,pendingAt,
+                    queued=queue.Count,queuedBytes,received=queuedRecords,archivedEvents,archivedSegments,lastArchivedOrdinal,lastArchive,archiveError,
+                    parameterDefinitionsRevision=Interlocked.Read(ref historyDefinitionGeneration),
+                    timing=new{clock="UTC + Stopwatch",monotonicFrequency=System.Diagnostics.Stopwatch.Frequency,boot,accuracyVerified=false,note="时间戳分辨率不等同实际时钟误差；精度需现场校验"}};
+            }
         }
         private void ArchiveLoop()
         {
@@ -195,7 +240,7 @@ namespace TelemetryMonitor
                                 deadline+=configuration.FlushMilliseconds*Stopwatch.Frequency/1000;
                         }
 
-                        if(closed||queue.Count>=ArchiveBatchRecords||queuedBytes>=ArchiveBatchBytes||now>=deadline)
+                        if(closed||!RecordingEnabled||queue.Count>=ArchiveBatchRecords||queuedBytes>=ArchiveBatchBytes||now>=deadline)
                         {
                             long estimated=0;
                             foreach(var record in queue)

@@ -94,7 +94,7 @@ namespace TelemetryMonitor
                 return;
             }
             liveMonitor.AttachHistory(historyStorage);
-            historyStorage.StorageFault+=message=>{try{liveMonitor.Stop();liveMonitor.Note("error",message);}catch{}};
+            historyStorage.StorageFault+=message=>{try{if(historyStorage.RecordingEnabled)liveMonitor.Stop();liveMonitor.Note("error",message);}catch{}};
         }
         private static bool IsHistoryInitializationFailure(Exception error)
         {return error is IOException || error is UnauthorizedAccessException || error is ArgumentException || error is InvalidOperationException;}
@@ -220,6 +220,13 @@ namespace TelemetryMonitor
             string path=ctx.Request.Url.AbsolutePath,method=ctx.Request.HttpMethod;if(!path.StartsWith("/api/history/",StringComparison.Ordinal))return false;
             if(historyStorage==null)throw new InvalidOperationException(historyStartupError);
             if(path=="/api/history/status"&&method=="GET"){Json(ctx.Response,historyStorage.Status(),200);return true;}
+            if(path=="/api/history/recording"&&method=="POST")
+            {
+                if(!auth.User(session).Admin){Json(ctx.Response,new{error="仅管理员可启动或停止数据库保存"},403);return true;}
+                string action=Text(Body(ctx.Request),"action");
+                if(action!="start"&&action!="stop")throw new ArgumentException("请选择启动或停止数据库保存");
+                Json(ctx.Response,historyStorage.SetRecording(action=="start"),200);return true;
+            }
             if(path=="/api/history/cancel"&&method=="POST")
             {
                 CancelHistoryRequest(session,Text(Body(ctx.Request),"requestId"));
