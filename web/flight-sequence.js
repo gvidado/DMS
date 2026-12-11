@@ -18,7 +18,7 @@ window.FlightSequenceUI=(()=>{
         <button id="flight-sequence-clear" class="button">清空</button>
       </div>
       <p id="flight-sequence-error" class="form-error" role="alert" hidden></p>
-      <section id="flight-sequence-preview" hidden>
+      <section id="flight-sequence-preview" hidden><p class="muted small-text">只生成CCYK判据。关键字列可填T0、T1等标志，或填T1:2、F:2等期望执行时间。</p>
         <div class="rule-toolbar sequence-flight-tools">
           <label>工作表 <select id="flight-sequence-sheet"></select></label>
           <span id="flight-sequence-status" aria-live="polite"></span>
@@ -174,6 +174,8 @@ window.FlightSequenceUI=(()=>{
       const result=tr.insertCell();
       result.append(element('div','',row.Description));
       if(row.Condition) result.append(element('code','sequence-flight-condition',row.Condition));
+      if(row.Mark||row.Expected)result.append(element('div','muted small-text',row.Mark?'标志 '+row.Mark:'期望执行时间 '+row.Expected));
+      if(row.Notice)result.append(element('div','muted small-text',row.Notice));
       if(row.Timeout) result.append(element('div','muted small-text','超时 '+row.Timeout+' 秒'));
       for(const message of Object.values(row.Errors)) result.append(element('div','sequence-flight-row-error',message));
       fragment.append(tr);

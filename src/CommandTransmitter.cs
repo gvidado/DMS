@@ -121,6 +121,7 @@ namespace TelemetryMonitor
             bool local=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up).SelectMany(n=>n.GetIPProperties().UnicastAddresses).Any(a=>a.Address.Equals(ip));
             return local?"":"本机未配置发送IP "+address+"，请在指令配置中选择服务器实际IPv4地址";
         }
+        internal CommandSendConfiguration SequenceRouteSnapshot(){lock(gate)return error.Length==0?configuration:null;}
         internal string SequenceRevision {get{lock(gate)return revision;}}
         internal void CheckSequenceCommand(SequenceStep step)
         {

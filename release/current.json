@@ -1,17 +1,17 @@
 {
-  "version": "1.0.19",
-  "tag": "v1.0.19",
+  "version": "1.0.20",
+  "tag": "v1.0.20",
   "manualVersion": "0.10.26",
   "assets": [
     {
-      "name": "DMS-v1.0.19-windows-offline.zip",
-      "size": 4888975,
-      "sha256": "fde998b8ce4e9417e1560d8757af137a2d399a41a2e6f412caac11d9ca357579"
+      "name": "DMS-v1.0.20-windows-offline.zip",
+      "size": 4891194,
+      "sha256": "abd10c4eec8b02f947f9cc95f5364fd070c1b39ce1e3a8972b878b13fffd30f3"
     },
     {
-      "name": "DMS-v1.0.19-windows-upgrade.zip",
-      "size": 4874603,
-      "sha256": "92b0213cafcb7db822d48f3ef960ead2d2118eeecb072afeef38b29308ba8e64"
+      "name": "DMS-v1.0.20-windows-upgrade.zip",
+      "size": 4876821,
+      "sha256": "994a0dba56223061f9508a64c9e24bf3d1768e4ad85942af37ef31f69fcf3275"
     },
     {
       "name": "DMS-v0.10.26-user-manual.docx",
@@ -21,7 +21,7 @@
     {
       "name": "SHA256SUMS.txt",
       "size": 295,
-      "sha256": "b8d91262a226b3bc8ccb9494c500e73575c2930bfc2950453aff0fa96ea4e8ae"
+      "sha256": "7a2903116d71d788336cc5049bae3b8d182f2a3829d1f832a83e68d55c3aa7f5"
     }
   ]
 }

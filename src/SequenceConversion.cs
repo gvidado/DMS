@@ -13,6 +13,68 @@ namespace TelemetryMonitor
     {public string sheet,before,after,status,reason,keywordBefore,keywordAfter,markBefore,markAfter;public int row;public bool warning;}
     public sealed partial class Monitor
     {
+        // Only translate a legacy TME spelling when one configured SPP identifies the
+        // corresponding reclassified source and there is no actual TME binding.
+        private Dictionary<string,string> SequenceTmbAliases(List<Parameter> catalog)
+        {
+            var aliases=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            if(decoder==null)return aliases;
+            var packets=new HashSet<string>(decoder.Packets.Where(p=>p.OuterSourceId==0x1202||p.OuterSourceId==0x1422).Select(p=>p.Id));
+            var references=catalog.ToLookup(p=>p.Reference,StringComparer.OrdinalIgnoreCase);
+            foreach(var group in references.Where(g=>g.Key.StartsWith("TMB.",StringComparison.Ordinal)&&g.Count()==1))
+            {
+                var field=group.First();
+                string legacy=TelemetryReferences.Name(field.Code,"TME");
+                if(packets.Contains(field.PacketId)&&!references.Contains(legacy))aliases[legacy]=field.Reference;
+            }
+            return aliases;
+        }
+
+        private static string ConvertedSequenceReference(string token,Dictionary<string,string> aliases)
+        {
+            if(!token.StartsWith("TME.",StringComparison.OrdinalIgnoreCase))return token;
+            int suffix=token.IndexOf('.',4);
+            string key=suffix<0?token:token.Substring(0,suffix);
+            string updated;
+            return aliases.TryGetValue(key,out updated)?updated+(suffix<0?"":token.Substring(suffix)):token;
+        }
+
+        internal List<SequenceConversionEntry> ApplySequenceConversionRules(IEnumerable<SequenceDefinition> definitions)
+        {
+            lock(Gate)
+            {
+                var aliases=SequenceTmbAliases(Catalog);
+                var reports=new List<SequenceConversionEntry>();
+                foreach(var definition in definitions)foreach(var row in definition.Rows)
+                {
+                    string keywordBefore=row.Keyword,markBefore=row.Mark,commandBefore=(row.Command??"").Trim();
+                    row.Command=commandBefore;row.Condition=(row.Condition??"").Trim();
+                    if(IsSequenceMark((row.Mark??"").Trim()))row.Mark=row.Mark.Trim().ToUpperInvariant();
+                    row.Expected=NormalizeSequenceExpected(row.Expected);
+                    bool filtered=definition.Mode=="judge"&&FilterSequenceJudgment(row,includeText:true);
+                    bool reclassified=false;
+                    if(row.Condition.Length>0&&aliases.Count>0)
+                    {
+                        string updated=SequenceConditionTokens.Replace(row.Condition,
+                            m=>ConvertedSequenceReference(m.Value,aliases));
+                        reclassified=updated!=row.Condition;
+                        row.Condition=updated;
+                    }
+                    if(row.CellErrors!=null)
+                    {
+                        if(row.Keyword!=keywordBefore)row.CellErrors.Remove("Keyword");
+                        if(row.Command!=commandBefore)row.CellErrors.Remove("Command");
+                    }
+                    if(filtered||reclassified)reports.Add(new SequenceConversionEntry{sheet=definition.Sheet,row=row.Row,
+                        before=commandBefore,after=row.Command,keywordBefore=keywordBefore,keywordAfter=row.Keyword,markBefore=markBefore,markAfter=row.Mark,
+                        status=filtered?"已清理判读要求":"已更新TMB引用",
+                        reason=filtered?"序列判读仅检查CCYK；已清理参数列或判据，保留同一行的有效指令与计时":
+                            "依据唯一已配置的SPP将外层来源1202或1422的旧TME引用更新为TMB"});
+                }
+                return reports;
+            }
+        }
+
         internal List<SequenceConversionEntry> ConvertSequenceCommands(IEnumerable<SequenceDefinition> definitions)
         {
             lock(Gate)
@@ -121,6 +183,7 @@ namespace TelemetryMonitor
                     report.Add(new SequenceConversionEntry{sheet=definition.Sheet,row=row.Row,before=before,after=row.Command,
                         status=status,reason=reason,keywordBefore=keywordBefore,keywordAfter=row.Keyword,warning=warning});
                 }
+                report.AddRange(ApplySequenceConversionRules(definitions));
                 return report;
             }
         }

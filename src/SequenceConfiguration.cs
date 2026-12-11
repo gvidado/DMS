@@ -61,14 +61,26 @@ namespace TelemetryMonitor
             lock(Gate)return new{revision=sequenceConfiguration.Revision,defaultTimeout=sequenceConfiguration.DefaultTimeoutSeconds,error=sequenceStorageError,sourceIPs=Config.SourceIPs,
                 definitions=sequenceConfiguration.Sequences.Select(d=>new{d.Id,d.Code,d.Name,d.Mode,d.Filename,d.Sheet,d.SourceIP,d.Group,count=d.Rows.Count}).ToArray(),runtime=SequenceSummary(),runtimes=SequenceRuntimes(),call=SequenceCallNotice()};
         }
-        internal object SequenceValidate(SequenceDefinition definition,double timeout)
+        internal object SequenceValidate(SequenceDefinition definition,double timeout,CommandSendConfiguration sendSettings=null)
         {
             lock(Gate)
             {
                 List<string> errors,warnings;List<SequenceStep> steps;
                 try{steps=CompileSequence(definition,timeout,out errors,out warnings);}
                 catch(ArgumentException ex){errors=new List<string>{ex.Message};warnings=new List<string>();steps=new List<SequenceStep>();}
-                return new{definition,errors,warnings,commands=steps.Where(s=>s.Code.Length>0).Select(s=>new{row=s.Row.Row,code=s.Code,name=s.CommandName,destinations=s.Destinations,action=definition.Mode=="execute"&&!s.Inside?"发送":"监视"}).ToArray()};
+                var commands=steps.Where(s=>s.Code.Length>0).Select(s=>
+                {
+                    bool sending=definition.Mode=="execute"&&!s.Inside;
+                    string[] endpoints=s.Destinations;
+                    if(sending&&sendSettings!=null)
+                    {
+                        try{endpoints=CommandTransmitter.ResolveRoutes(sendSettings,s.Destinations).Select(
+                            route=>route.DestinationIP+":"+route.DestinationPort+(route.UseMulticast?"（组播）":"")).ToArray();}
+                        catch(ArgumentException e){warnings.Add("第"+s.Row.Row+"行发送路由："+e.Message);}
+                    }
+                    return new{row=s.Row.Row,code=s.Code,name=s.CommandName,destinations=s.Destinations,endpoints,action=sending?"发送":"监视"};
+                }).ToArray();
+                return new{definition,errors,warnings,commands};
             }
         }
         internal void AnnotateImportedSequenceCommands(IEnumerable<SequenceDefinition> definitions)
@@ -91,9 +103,10 @@ namespace TelemetryMonitor
         private static readonly Regex SequenceConditionTokens=new Regex(
             @"//[^\r\n]*|[\p{L}_][\p{L}\p{Nd}_.]*",RegexOptions.CultureInvariant);
 
-        private static bool FilterSequenceJudgment(SequenceRow row)
+        private static bool FilterSequenceJudgment(SequenceRow row,bool includeText=false)
         {
-            if(row.Keyword=="CALL"||row.Keyword=="PAUSE"||row.Keyword=="TEXT")return false;
+            string keyword=(row.Keyword??"").Trim().ToUpperInvariant();
+            if(keyword=="CALL"||keyword=="PAUSE"||keyword=="PLUSE"||(!includeText&&keyword=="TEXT"))return false;
             bool parameterColumn=SequenceParameterCode.IsMatch(row.Command)||
                 row.Command.StartsWith("TME.",StringComparison.OrdinalIgnoreCase)||
                 row.Command.StartsWith("TMB.",StringComparison.OrdinalIgnoreCase)||
@@ -104,14 +117,17 @@ namespace TelemetryMonitor
                 if(token.StartsWith("//",StringComparison.Ordinal))return false;
                 bool qualified=TelemetryReferences.HasPrefix(token);
                 return (qualified||SequenceParameterCode.IsMatch(token))&&
-                    !TelemetryReferences.CodeOf(token).StartsWith("CCYK",StringComparison.Ordinal);
+                    !IsCcykReference(token);
             });
             if(parameterColumn)row.Command="";
             if(skip)row.Condition="";
-            if((skip||parameterColumn)&&row.Condition.Length==0&&row.Command.Length==0&&(row.Keyword.Length==0||row.Keyword=="HOLD"))
+            if((skip||parameterColumn)&&row.Condition.Length==0&&row.Command.Length==0&&(keyword.Length==0||keyword=="HOLD"))
                 row.Keyword="TEXT";
             return skip||parameterColumn;
         }
+
+        private static bool IsCcykReference(string reference)
+        {return TelemetryReferences.CodeOf(reference).StartsWith("CCYK",StringComparison.OrdinalIgnoreCase);}
 
         private List<SequenceStep> CompileSequence(SequenceDefinition definition,double timeout,out List<string> errors,out List<string> warnings,HashSet<string> path=null,int depth=0,int[] budget=null,SequenceConfiguration context=null)
         {

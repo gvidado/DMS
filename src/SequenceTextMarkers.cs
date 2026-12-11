@@ -8,6 +8,16 @@ namespace TelemetryMonitor
     {
         private const string SequenceMarkPattern=@"T(?:0|[1-9][0-9]*)";
 
+        private static readonly Regex SequenceExpectedPattern=new Regex(
+            @"^("+SequenceMarkPattern+@"|F)\s*[:：]\s*(.+)$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+
+        private static string NormalizeSequenceExpected(string text)
+        {
+            text=(text??"").Trim();
+            var match=SequenceExpectedPattern.Match(text);
+            return match.Success?match.Groups[1].Value.ToUpperInvariant()+":"+match.Groups[2].Value.Trim():text;
+        }
+
         private static bool IsSequenceMark(string text)
         {return Regex.IsMatch(text??"","^"+SequenceMarkPattern+"$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);}
 
@@ -17,7 +27,7 @@ namespace TelemetryMonitor
             if(row.Expected.Length==0)step.Delay=!text&&mode=="execute"?SequenceExpectedDefault:0;
             else
             {
-                var timing=Regex.Match(row.Expected,@"^("+SequenceMarkPattern+@"|F)\s*[:：]\s*(.+)$",RegexOptions.IgnoreCase);
+                var timing=SequenceExpectedPattern.Match(row.Expected);
                 string anchor=timing.Success?timing.Groups[1].Value.ToUpperInvariant():"";
                 step.FromStart=anchor=="F";
                 step.TimeAnchor=step.FromStart?"":anchor;

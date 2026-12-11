@@ -9,7 +9,7 @@ using System.Threading;
 namespace TelemetryMonitor
 {
     internal sealed class SequenceImportPreview
-    {public string Token,OwnerSession,Revision,EditId;public DateTime Created;public double Timeout;public bool Appendable;public List<SequenceDefinition> Definitions;public List<SequenceConversionEntry> Conversion=new List<SequenceConversionEntry>();}
+    {public string Token,OwnerSession,Revision,EditId;public DateTime Created;public double Timeout;public bool Converted,Appendable;public List<SequenceDefinition> Definitions;public List<SequenceConversionEntry> Conversion=new List<SequenceConversionEntry>();}
     public sealed partial class Server
     {
         private Timer sequenceTimer;
@@ -59,7 +59,7 @@ namespace TelemetryMonitor
                 Json(ctx.Response,new{ok=true},200);return true;
             }
             if(path=="/api/sequence/definition" && method=="GET")
-            {var definition=monitor.SequenceDefinition(Query(ctx.Request,"id"));Json(ctx.Response,monitor.SequenceValidate(definition,monitor.SequenceDefaultTimeout),200);return true;}
+            {var definition=monitor.SequenceDefinition(Query(ctx.Request,"id"));Json(ctx.Response,monitor.SequenceValidate(definition,monitor.SequenceDefaultTimeout,commandTransmitter.SequenceRouteSnapshot()),200);return true;}
             if(path=="/api/sequence/tasks" && method=="GET"){Json(ctx.Response,monitor.SequenceTaskList(),200);return true;}
             if(path=="/api/sequence/tasks" && method=="POST")
             {var body=Body(ctx.Request,8*1024*1024);object value;var retain=body.TryGetValue("retain",out value)?JsonFile.Decode<List<string>>(JsonFile.Encode(value)):null;Json(ctx.Response,monitor.SequenceTaskList(Text(body,"activeOnly")=="True",retain),200);return true;}
@@ -91,12 +91,13 @@ namespace TelemetryMonitor
                     }
                     var conversion=convert?monitor.ConvertSequenceCommands(definitions):new List<SequenceConversionEntry>();
                     monitor.AnnotateImportedSequenceCommands(definitions);
-                    var checkedDefinitions=definitions.Select(d=>monitor.SequenceValidate(d,timeout)).ToArray();
+                    var sendSettings=commandTransmitter.SequenceRouteSnapshot();
+                    var checkedDefinitions=definitions.Select(d=>monitor.SequenceValidate(d,timeout,sendSettings)).ToArray();
                     if(preview==null)
                     {
                         PruneSequencePreviews();
                         if(sequencePreviews.Count>=16)throw new InvalidOperationException("当前导入预览较多，请稍后再试");
-                        preview=new SequenceImportPreview{Token=Auth.RandomToken(),OwnerSession=session.Token,Revision=revision,Timeout=timeout,Definitions=definitions,Conversion=conversion,Appendable=!convert&&Query(ctx.Request,"batch")=="1"};
+                        preview=new SequenceImportPreview{Token=Auth.RandomToken(),OwnerSession=session.Token,Revision=revision,Timeout=timeout,Definitions=definitions,Conversion=conversion,Converted=convert,Appendable=!convert&&Query(ctx.Request,"batch")=="1"};
                         sequencePreviews.Add(preview.Token,preview);
                     }
                     else preview.Definitions.AddRange(definitions);
@@ -123,15 +124,23 @@ namespace TelemetryMonitor
                     if(definition==null)throw new ArgumentException("工作表不存在，请重新读取或选择序列");
                     if(body.ContainsKey("name"))definition.Name=Text(body,"name").Trim();
                     SequenceRowEditing.Update(definition,rows,Text(body,"nextRowNumber"));
+                    var updates=previous.Converted?monitor.ApplySequenceConversionRules(new[]{definition}):new List<SequenceConversionEntry>();
+                    if(updates.Count>0)
+                    {
+                        var keys=new HashSet<Tuple<string,int,string>>(updates.Select(row=>Tuple.Create(row.sheet,row.row,row.status)));
+                        previous.Conversion.RemoveAll(row=>keys.Contains(Tuple.Create(row.sheet,row.row,row.status)));
+                        previous.Conversion.AddRange(updates);
+                    }
                     monitor.AnnotateImportedSequenceCommands(new[]{definition});
                     definitions[index] = definition;
                     bool singleSheet = Query(ctx.Request, "scope") == "sheet";
+                    var sendSettings=commandTransmitter.SequenceRouteSnapshot();
                     var checkedDefinitions = (singleSheet ? new[]{definition}.AsEnumerable() : definitions)
-                        .Select(d => monitor.SequenceValidate(d, previous.Timeout)).ToArray();
+                        .Select(d => monitor.SequenceValidate(d, previous.Timeout,sendSettings)).ToArray();
                     previous.Definitions = definitions;
                     previous.Created = DateTime.UtcNow;
                     result=new { token=previous.Token, definitions=checkedDefinitions,
-                        conversion=singleSheet?null:previous.Conversion, editId=previous.EditId };
+                        conversion=singleSheet&&updates.Count==0?null:previous.Conversion, editId=previous.EditId };
                 }
                 Json(ctx.Response,result,200);
                 return true;

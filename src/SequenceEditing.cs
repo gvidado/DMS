@@ -22,7 +22,7 @@ namespace TelemetryMonitor
                     if(sequencePreviews.Count>=16)throw new InvalidOperationException("当前编辑预览较多，请稍后再试");
                     var preview=new SequenceImportPreview{Token=Auth.RandomToken(),OwnerSession=session.Token,Revision=revision,EditId=definition.Id,Created=DateTime.UtcNow,Timeout=monitor.SequenceDefaultTimeout,Definitions=new List<SequenceDefinition>{definition}};
                     sequencePreviews[preview.Token]=preview;
-                    result=new{token=preview.Token,editId=preview.EditId,definitions=new[]{monitor.SequenceValidate(definition,preview.Timeout)},conversion=preview.Conversion};
+                    result=new{token=preview.Token,editId=preview.EditId,definitions=new[]{monitor.SequenceValidate(definition,preview.Timeout,commandTransmitter.SequenceRouteSnapshot())},conversion=preview.Conversion};
                 }
                 Json(ctx.Response,result,200);
                 return true;
