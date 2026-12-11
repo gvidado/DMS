@@ -93,6 +93,12 @@ namespace TelemetryMonitor
             var p = new Parameter { Id = summary.Name + "/" + code, SourceId = summary.Name + "/" + code, Code = code, Name = name, Group = summary.Name,
                 SourceRow = row, SourceSheetIndex = summary.Index, Position = value("位置"), Note = value("物理意义"),
                 Unit = value("单位"), Format = value("缺省显示类型"), Diagnostic = "" };
+            var extra=ReadTelemetryExtras(values);
+            if(extra!=null)
+            {
+                if(extra.FullNote!=null&&p.Note==ExcelCellText(extra.FullNote).Trim())p.Note=extra.FullNote;
+                if(extra.Disabled){p.Supported=false;p.Diagnostic=extra.Diagnostic??"";}
+            }
             if (p.Unit == "无" || p.Unit == "/") p.Unit = "";
             if (String.IsNullOrEmpty(p.Format)) p.Format = "十进制";
             if (!Numeric(value("起始字节"), out start) || !Numeric(value("字节个数"), out width) || start < 0 || start > 65507 || width <= 0 || width > 8)
@@ -133,9 +139,18 @@ namespace TelemetryMonitor
                 if (Numeric(coefficientText, out coefficient)) p.Scale = coefficient;
                 else Disable(catalog, p, "N列系数不是有效数值：" + coefficientText);
             }
+            string biasText=value(TelemetryBiasColumn);
+            if(biasText.Length>0)
+            {
+                double bias;
+                if(Numeric(biasText,out bias))p.Bias=bias;
+                else Disable(catalog,p,"解码偏置不是有效数值："+biasText);
+            }
             double precision;
             if (Numeric(value("精度"), out precision)) p.Precision = Math.Max(0, Math.Min(12, (int)precision));
-            ReadEnums(catalog, p); return p;
+            if(extra!=null&&extra.Enums!=null&&extra.EnumRanges!=null){p.Enums=extra.Enums;p.EnumRanges=extra.EnumRanges;}
+            else ReadEnums(catalog,p);
+            return p;
         }
         public static TelemetryCatalog Read(byte[] bytes, string filename)
         { return ReadCore(bytes, filename, null); }
@@ -181,13 +196,13 @@ namespace TelemetryMonitor
                         int rowNumber; if (!Int32.TryParse((string)row.Attribute("r"), out rowNumber)) rowNumber = rowCount;
                         var cells = new Dictionary<int, string>();
                         foreach (XElement cell in row.Elements(S + "c"))
-                        { int column = Column((string)cell.Attribute("r") ?? ""); if (column > 0 && column <= 256) cells[column] = CellValue(cell, shared); }
+                        { int column = Column((string)cell.Attribute("r") ?? ""); if (column > 0 && column <= ExcelColumnsRead) cells[column] = CellValue(cell, shared); }
                         if (headers.Count == 0)
                         {
                             if (rowCount > 50) break;
                             var candidate = cells.ToDictionary(p => p.Key, p => Key(p.Value) == "占用参数代号" ? "参数代号" : Key(p.Value));
                             if (new[] { "参数代号", "参数名称", "起始字节", "字节个数", "数据类型" }.All(h => candidate.Values.Contains(h)))
-                            { headers = candidate; summary.HeaderRow = rowNumber; }
+                            {headers=candidate;summary.HeaderRow=rowNumber;summary.CodeHeader=cells.Values.Any(v=>Key(v)=="占用参数代号")?"占用参数代号":"参数代号";}
                             continue;
                         }
                         var values = new Dictionary<string, string>();
@@ -198,7 +213,8 @@ namespace TelemetryMonitor
                             if ((name ?? "").Trim() == "预留") { summary.Skipped++; summary.ReservedSkipped++; continue; }
                             if (String.IsNullOrWhiteSpace(name) && String.IsNullOrWhiteSpace(code) && !new[] { "起始字节", "字节个数", "位置", "数据类型" }.Any(field => values.ContainsKey(field) && !String.IsNullOrWhiteSpace(values[field]))) { summary.Skipped++; continue; }
                             review.Rows.Add(new TelemetryImportRow { Key = "row-" + review.Rows.Count, Sheet = sheetName, SheetIndex = index + 1, Row = rowNumber,
-                                Values = TelemetryImportReview.Fields.ToDictionary(field => field, field => values.ContainsKey(field) ? values[field] : (field == "系数" && values.ContainsKey("公式系数") ? values["公式系数"] : "")) });
+                                Values = TelemetryImportReview.Fields.ToDictionary(field => field, field => values.ContainsKey(field) ? values[field] : (field == "系数" && values.ContainsKey("公式系数") ? values["公式系数"] : "")),
+                                ExtraValues=values.Where(pair=>IsTelemetryExtra(pair.Key)&&!String.IsNullOrEmpty(pair.Value)).ToDictionary(pair=>pair.Key,pair=>pair.Value) });
                             if (review.Rows.Count > 20000) throw new ArgumentException("遥测参数超过20000项");
                             continue;
                         }

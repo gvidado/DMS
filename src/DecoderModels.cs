@@ -21,6 +21,7 @@ namespace TelemetryMonitor
         public int Index;
         public string Name;
         public int HeaderRow;
+        public string CodeHeader;
         public int Parameters;
         public int Supported;
         public int Skipped;

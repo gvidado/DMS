@@ -96,6 +96,17 @@ namespace TelemetryMonitor
             }
             if (path == "/api/decoders/export" && method == "GET")
             { Download(ctx.Response, monitor.DecoderSnapshot()); return true; }
+            if(path=="/api/decoders/export.xlsx"&&method=="GET")
+            {
+                string sheet=Query(ctx.Request,"sheet");
+                var bytes=WorkbookReader.ExportTelemetry(monitor.DecoderSnapshot().Catalog,sheet);
+                string filename=sheet.Length==0?"遥测解码表.xlsx":sheet+"_解码表.xlsx";
+                ctx.Response.ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                ctx.Response.Headers["Content-Disposition"]="attachment; filename=telemetry-decoder.xlsx; filename*=UTF-8''"+Uri.EscapeDataString(filename);
+                ctx.Response.ContentLength64=bytes.Length;
+                ctx.Response.OutputStream.Write(bytes,0,bytes.Length);
+                return true;
+            }
             if (path == "/api/decoders/spp/batch/preview" && method == "POST")
             {
                 DateTime requestedAt = DateTime.UtcNow;

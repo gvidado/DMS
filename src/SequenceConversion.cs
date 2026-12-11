@@ -1,7 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -192,32 +191,16 @@ namespace TelemetryMonitor
         // Export literal strings only: a sequence expression must never become an Excel formula.
         internal static byte[] ExportConvertedSequences(List<SequenceDefinition> definitions)
         {
-            XNamespace s="http://schemas.openxmlformats.org/spreadsheetml/2006/main",r="http://schemas.openxmlformats.org/officeDocument/2006/relationships",p="http://schemas.openxmlformats.org/package/2006/relationships",c="http://schemas.openxmlformats.org/package/2006/content-types";
-            var book=new XElement(s+"workbook",new XAttribute(XNamespace.Xmlns+"r",r),new XElement(s+"sheets"));var rels=new XElement(p+"Relationships");
-            var types=new XElement(c+"Types",new XElement(c+"Default",new XAttribute("Extension","rels"),new XAttribute("ContentType","application/vnd.openxmlformats-package.relationships+xml")),new XElement(c+"Default",new XAttribute("Extension","xml"),new XAttribute("ContentType","application/xml")),new XElement(c+"Override",new XAttribute("PartName","/xl/workbook.xml"),new XAttribute("ContentType","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")));
-            using(var memory=new MemoryStream())
+            return WriteWorkbook(definitions,definition=>definition.Sheet,definition=>
             {
-                using(var zip=new ZipArchive(memory,ZipArchiveMode.Create,true))
-                {
-                    Action<string,XElement> write=(name,xml)=>{using(var stream=zip.CreateEntry(name).Open())new XDocument(new XDeclaration("1.0","utf-8","yes"),xml).Save(stream);};
-                    for(int i=0;i<definitions.Count;i++)
-                    {
-                        var definition=definitions[i];string id="rId"+(i+1),target="worksheets/sheet"+(i+1)+".xml";
-                        book.Element(s+"sheets").Add(new XElement(s+"sheet",new XAttribute("name",definition.Sheet),new XAttribute("sheetId",i+1),new XAttribute(r+"id",id)));
-                        rels.Add(new XElement(p+"Relationship",new XAttribute("Id",id),new XAttribute("Type",r.NamespaceName+"/worksheet"),new XAttribute("Target",target)));
-                        types.Add(new XElement(c+"Override",new XAttribute("PartName","/xl/"+target),new XAttribute("ContentType","application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")));
-                        var data=new XElement(s+"sheetData");
-                        Action<int,string[]> add=(number,values)=>{var row=new XElement(s+"row",new XAttribute("r",number));for(int col=0;col<7;col++)row.Add(new XElement(s+"c",new XAttribute("r",((char)('A'+col)).ToString()+number),new XAttribute("t","inlineStr"),new XElement(s+"is",new XElement(s+"t",new XAttribute(XNamespace.Xml+"space","preserve"),values[col]??""))));data.Add(row);};
-                        add(1,new[]{"关键字","测试工作程序内容及要求","指令或参数","判读要求","标志","期望执行时间","超时时间"});
-                        foreach(var row in definition.Rows)add(row.Row,new[]{row.Keyword,row.Description,row.Command,row.Condition,row.Mark,row.Expected,row.Timeout});
-                        var cols=new XElement(s+"cols");for(int col=1;col<=7;col++)cols.Add(new XElement(s+"col",new XAttribute("min",col),new XAttribute("max",col),new XAttribute("width",col==2?50:col==4?55:20),new XAttribute("customWidth",1)));
-                        write("xl/"+target,new XElement(s+"worksheet",cols,data));
-                    }
-                    write("xl/workbook.xml",book);write("xl/_rels/workbook.xml.rels",rels);write("[Content_Types].xml",types);
-                    write("_rels/.rels",new XElement(p+"Relationships",new XElement(p+"Relationship",new XAttribute("Id","rId1"),new XAttribute("Type",r.NamespaceName+"/officeDocument"),new XAttribute("Target","xl/workbook.xml"))));
-                }
-                return memory.ToArray();
-            }
+                var data=new XElement(S+"sheetData");
+                Action<int,string[]> add=(number,values)=>data.Add(new XElement(S+"row",new XAttribute("r",number),
+                    values.Select((value,col)=>WorkbookCell(col+1,number,value??""))));
+                add(1,new[]{"关键字","测试工作程序内容及要求","指令或参数","判读要求","标志","期望执行时间","超时时间"});
+                foreach(var row in definition.Rows)add(row.Row,new[]{row.Keyword,row.Description,row.Command,row.Condition,row.Mark,row.Expected,row.Timeout});
+                var cols=new XElement(S+"cols",Enumerable.Range(1,7).Select(col=>WorkbookWidth(col,col,col==2?50:col==4?55:20)));
+                return new XElement(S+"worksheet",cols,data);
+            });
         }
     }
 }

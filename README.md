@@ -2,9 +2,9 @@
 
 面向分系统测试与半实物仿真的离线数据接收、遥测解码、自动判读和序列任务系统。
 
-**当前版本：V1.0.24** · Windows 10 · 浏览器内网访问 · 精简历史库
+**当前版本：V1.0.25** · Windows 10 · 浏览器内网访问 · 精简历史库
 
-[下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v1.0.24/DMS-v0.10.26-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
+[下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v1.0.25/DMS-v0.10.26-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
 
 ## 系统解决什么问题
 
@@ -27,7 +27,7 @@
 
 ### 遥测解码与原包监视
 
-从UDP到达事件接收数据，支持组播和来源筛选。遥测表从第二个Sheet开始读取，预留参数跳过，按系数换算工程值，支持位域解析和注释项。SPP可手工配置或按Sheet批量导入，按外层数据源、包标识、源地址、业务类型和子类型匹配，采用Fletcher-16校验。
+从UDP到达事件接收数据，支持组播和来源筛选。遥测表从第二个Sheet开始读取，预留参数跳过，按系数换算工程值，支持位域解析和注释项。当前遥测解码表可按原列布局导出为可重新导入的Excel。SPP可手工配置或按Sheet批量导入，按外层数据源、包标识、源地址、业务类型和子类型匹配，采用Fletcher-16校验。
 
 参数数据流默认按外层来源分为 `TME.A1`、`TMB.A1` 等引用，也可在 SPP Excel 导入预览或单包编辑中逐包指定。原包监视可独立于解码启用，每个SPP暂存最近200条，可查看完整源码并导出CSV。
 
@@ -76,8 +76,8 @@ EndResultRegion
 
 | 文件 | 用途 |
 | --- | --- |
-| `DMS-v1.0.24-windows-offline.zip` | 新部署，内含空配置和默认监听设置 |
-| `DMS-v1.0.24-windows-upgrade.zip` | 更新现有部署，保留现场config、data和logs |
+| `DMS-v1.0.25-windows-offline.zip` | 新部署，内含空配置和默认监听设置 |
+| `DMS-v1.0.25-windows-upgrade.zip` | 更新现有部署，保留现场config、data和logs |
 | `DMS-v0.10.26-user-manual.docx` | 完整使用说明，适用V0.10.26；后续变化见对应版本说明 |
 | `SHA256SUMS.txt` | 发布附件的SHA-256校验值 |
 
@@ -88,7 +88,7 @@ EndResultRegion
 
 干净包默认组播 `224.10.2.24`、UDP目的端口 `30008`、来源白名单 `192.168.1.111` 至 `.113`。遥测、SPP、规则、指令库和序列均为空，无预置账号和试验数据。
 
-程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。精简历史使用 PostgreSQL，可复用原有数据库、账号和连接配置。部署与启用步骤见[版本说明](说明/V1.0.24更新说明.md)。
+程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。精简历史使用 PostgreSQL，可复用原有数据库、账号和连接配置。部署与启用步骤见[版本说明](说明/V1.0.25更新说明.md)。
 
 升级前停止旧程序，将升级包覆盖到原目录，保留 `config`、`data` 和 `logs`，重新启动并按 `Ctrl+F5` 刷新网页。
 

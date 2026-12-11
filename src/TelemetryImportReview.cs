@@ -12,6 +12,7 @@ namespace TelemetryMonitor
         public string Key, Sheet;
         public int SheetIndex, Row;
         public Dictionary<string, string> Values;
+        internal Dictionary<string,string> ExtraValues;
         public bool Discarded;
         public Parameter Parameter;
         public List<ImportIssue> Issues = new List<ImportIssue>();
@@ -47,7 +48,7 @@ namespace TelemetryMonitor
                 }
                 catalog.Parameters.Add(row.Parameter); catalog.Issues.AddRange(row.Issues);
                 SheetSummary sheet = catalog.Sheets.First(s => s.Index == row.SheetIndex);
-                sheet.Parameters++; if (!row.Issues.Any(i => i.Level == "error")) sheet.Supported++;
+                sheet.Parameters++; if(row.Parameter.Supported)sheet.Supported++;
             }
             return catalog;
         }
@@ -114,6 +115,7 @@ namespace TelemetryMonitor
         {
             row.Issues.Clear();
             var values = new Dictionary<string, string>(row.Values);
+            if(row.ExtraValues!=null)foreach(var extra in row.ExtraValues)values[extra.Key]=extra.Value;
             if (row.Value("参数代号").Length == 0) { row.Error("参数代号缺失"); values["参数代号"] = "@missing-" + row.Key; }
             if (row.Value("参数名称").Length == 0) { row.Error("参数名称缺失"); values["参数名称"] = "（名称待填写）"; }
             if (row.Value("参数名称") == "预留") { row.Error("名称为预留；如无需导入，请勾选舍弃本参数"); values["参数名称"] = "（预留待舍弃）"; }
