@@ -66,13 +66,11 @@ namespace TelemetryMonitor
             record.SourcePort=capture.SourcePort;
             record.DestinationIP=capture.DestinationIP;record.DestinationPort=capture.DestinationPort;
             record.StoredPayloadLength=capture.Payload.Length;
-            var codes=new HashSet<string>(StringComparer.Ordinal);var names=new HashSet<string>(StringComparer.Ordinal);
-            foreach(var command in Outgoing.Commands.MatchingEntries(capture.Payload))
-            {
-                foreach(var category in command.Categories.Where(c=>ObservedCommands.CategoryMatches(command,c,capture.DestinationIP)))codes.Add(category.Code);
-                foreach(var binding in tcBindings.Bindings.Where(b=>command.MatchesNumber(b.Number)))codes.Add(binding.Code);
-                if(!String.IsNullOrEmpty(command.Name))names.Add(command.Name);
-            }
+            var match=Outgoing.Commands.MatchCommand(capture.Payload);
+            var codes=ObservedCommands.MatchingCodes(match,capture.DestinationIP,tcBindings.Bindings);
+            bool multicast=SendMonitorSettings.IsMulticast(capture.DestinationIP);
+            var names=match.Entries.Where(entry=>match.IncludesDestination(entry,capture.DestinationIP,multicast))
+                .Select(entry=>entry.Name).Where(name=>!String.IsNullOrEmpty(name)).Distinct(StringComparer.Ordinal);
             record.CompactCommandCodes=codes.OrderBy(c=>c,StringComparer.Ordinal).ToArray();
             record.CompactCommandNames=names.OrderBy(n=>n,StringComparer.Ordinal).ToArray();
             try { storage.Enqueue(record); }

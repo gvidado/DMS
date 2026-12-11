@@ -16,6 +16,22 @@ namespace TelemetryMonitor
             return history!=null&&history.Samples.Count>index?history.Samples[index]:null;
         }
 
+        private ParameterHistory SequenceHistory(BoundTelemetry bound)
+        {
+            if(!String.IsNullOrEmpty(bound.Source))return RuleHistory(bound.Field,bound.Source);
+            ParameterHistory newest=null,newestValid=null;
+            foreach(var source in Config.SourceIPs)
+            {
+                var history=RuleHistory(bound.Field,source);
+                if(history==null||history.Latest==null)continue;
+                if(newest==null||history.LatestObservation>newest.LatestObservation)newest=history;
+                if(history.Latest.Status=="有效"&&history.Latest.EngineeringValue!=null&&HistoryAgeMs(history)<=Config.DataTimeoutMs&&
+                    (newestValid==null||history.LatestObservation>newestValid.LatestObservation))newestValid=history;
+            }
+            // The selected history supplies both current and previous samples from one sender.
+            return newestValid??newest;
+        }
+
         private string SequenceInputBlock(SequenceStepRun row,string reference,ParameterHistory h,EngineeringSample operand)
         {
             if(h==null || h.Latest==null)return "未接收";
@@ -36,7 +52,8 @@ namespace TelemetryMonitor
         }
         private string SequenceInputWait(string reference,BoundTelemetry bound,ParameterHistory h,string block)
         {
-            return reference+"："+block+"；绑定来源 "+bound.Source+
+            string source=String.IsNullOrEmpty(bound.Source)?"自动（"+(h==null||h.Latest==null?"等待白名单来源":h.Latest.SourceIP)+"）":bound.Source;
+            return reference+"："+block+"；绑定来源 "+source+
                 (h==null || h.Latest==null?"":"；最近接收 "+BeijingTime.Format(h.Latest.Time,"yyyy-MM-dd HH:mm:ss.fff")+"，帧计数 "+h.Latest.Sequence+"，距接收 "+(HistoryAgeMs(h)/1000).ToString("0.###",CultureInfo.InvariantCulture)+"s / 时限 "+(Config.DataTimeoutMs/1000.0).ToString(CultureInfo.InvariantCulture)+"s");
         }
         private void EvaluateSequenceRow(SequenceStepRun row)
@@ -49,7 +66,7 @@ namespace TelemetryMonitor
             {
                 object value;if(values.TryGetValue(reference,out value))return value;
                 var bound=row.Step.Predicate.Fields[reference];
-                var history=RuleHistory(bound.Field,bound.Source);
+                var history=SequenceHistory(bound);
                 var sample=SequenceSample(history,reference);
                 string block=SequenceInputBlock(row,reference,history,sample);
                 if(block.Length>0)throw new RuleWaiting(SequenceInputWait(reference,bound,history,block));

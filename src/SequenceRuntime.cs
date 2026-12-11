@@ -199,7 +199,7 @@ namespace TelemetryMonitor
             row.Baselines.Clear();if(row.Step.Predicate==null)return;
             foreach(var pair in row.Step.Predicate.Fields)
             {
-                var sample=SequenceSample(RuleHistory(pair.Value.Field,pair.Value.Source),pair.Key);
+                var sample=SequenceSample(SequenceHistory(pair.Value),pair.Key);
                 row.Baselines[pair.Key]=sample==null?0:sample.sampleNumber;
             }
         }
@@ -268,7 +268,7 @@ namespace TelemetryMonitor
             var values=new Dictionary<string,object>();
             foreach(var pair in row.Step.Predicate.Fields)
             {
-                var history=RuleHistory(pair.Value.Field,pair.Value.Source);
+                var history=SequenceHistory(pair.Value);
                 var latest=history==null?null:history.Latest;
                 if(latest==null){values[pair.Key]="未接收";continue;}
                 var sample=SequenceSample(history,pair.Key);
@@ -286,7 +286,7 @@ namespace TelemetryMonitor
             if(!sequenceRunning||sequencePaused)return;
             foreach(var row in CurrentSequence.ActiveRows.Where(r=>r.Begun&&!r.Terminal&&r.CommandDone&&r.Step.Predicate!=null).ToArray())
             {
-                if(!row.Step.Predicate.Fields.Values.Any(b=>b.Source==source&&changed.Contains(b.Field.Id)))continue;
+                if(!row.Step.Predicate.Fields.Values.Any(b=>(String.IsNullOrEmpty(b.Source)||b.Source==source)&&changed.Contains(b.Field.Id)))continue;
                 EvaluateSequenceRow(row);if(!sequenceRunning)return;
             }
             SequenceAdvance();
@@ -378,9 +378,10 @@ namespace TelemetryMonitor
                             codes=ObservedCommands.MatchingCodes(match,record.DestinationIP,tcBindings.Bindings);
                         }
                         if(codes.Count==0)return;
+                        bool multicast=SendMonitorSettings.IsMulticast(record.DestinationIP);
                         foreach(var row in waiting)
                         {
-                            if(pending.Time<row.CommandSince || record.Time.ToUniversalTime()<row.CommandSinceUtc || !row.Step.Destinations.Contains(record.DestinationIP) || !codes.Contains(row.Step.SendCode) || !match.Entries.Any(m=>m.MatchesNumber(row.Step.CommandNumber)))continue;
+                            if(pending.Time<row.CommandSince || record.Time.ToUniversalTime()<row.CommandSinceUtc || (!multicast&&!row.Step.Destinations.Contains(record.DestinationIP)) || !codes.Contains(row.Step.SendCode) || !match.Entries.Any(m=>m.MatchesNumber(row.Step.CommandNumber)))continue;
                             CheckSequenceDeadline(row);if(!sequenceRunning)return;if(row.Terminal)continue;
                             row.HistoryCommandEvents=new[]{record.HistoryEventId};row.CommandDone=true;row.CommandDataSinceUtc=record.Time.ToUniversalTime();SequenceAudit("指令监视",row,"已监视到",record.DestinationIP);
                             if(row.Step.Predicate==null)SequenceComplete(row);else{row.Status="等待参数";EvaluateSequenceRow(row);if(!sequenceRunning)return;}

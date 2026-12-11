@@ -97,37 +97,56 @@ namespace TelemetryMonitor
                 row.CommandNote=suffix;
             }
         }
-        private static readonly Regex SequenceParameterCode=new Regex(
-            @"^(?:(?:TM|TME|TMB)\.)?CCY[\p{L}\p{Nd}_]+(?:\.(?:value|pre[1-9]))?$",
-            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
         private static readonly Regex SequenceConditionTokens=new Regex(
-            @"//[^\r\n]*|[\p{L}_][\p{L}\p{Nd}_.]*",RegexOptions.CultureInvariant);
+            @"//[^\r\n]*|(?<![\p{L}\p{Nd}_.])(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]+)?|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|[\p{L}_][\p{L}\p{Nd}_.]*",RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> SequenceExpressionKeywords=new HashSet<string>(new[]{"true","false","与","或","非","AND","OR","NOT"},StringComparer.OrdinalIgnoreCase);
 
-        private static bool FilterSequenceJudgment(SequenceRow row,bool includeText=false)
+        private static string NormalizeSequencePredicate(string value)
+        {
+            return Regex.Replace((value??"").Trim(),@"//[^\r\n]*|[^/\r\n]+|/",match=>match.Value.StartsWith("//",StringComparison.Ordinal)?
+                match.Value:match.Value.Normalize(System.Text.NormalizationForm.FormKC).Replace('。','.'));
+        }
+        private bool SequenceParameterColumn(string reference)
+        {
+            var token=NormalizeSequencePredicate(reference).ToUpperInvariant();
+            if(TelemetryReferences.HasPrefix(token)||token.StartsWith("THIS.",StringComparison.Ordinal))return true;
+            if(!Regex.IsMatch(token,@"^[\p{L}_][\p{L}\p{Nd}_]*$"))return false;
+            bool telemetry=token.StartsWith("CCY",StringComparison.Ordinal)||RuntimeReferences("TME."+token,true).Length>0||
+                RuntimeReferences("TMB."+token,true).Length>0||RuntimeReferences("TM."+token,true).Length>0;
+            if(!telemetry)return false;
+            try{ResolveCommandCode(token);return false;}catch(ArgumentException){return true;}
+        }
+
+        private bool FilterSequenceJudgment(SequenceRow row,bool includeText=false)
         {
             string keyword=(row.Keyword??"").Trim().ToUpperInvariant();
             if(keyword=="CALL"||keyword=="PAUSE"||keyword=="PLUSE"||(!includeText&&keyword=="TEXT"))return false;
-            bool parameterColumn=SequenceParameterCode.IsMatch(row.Command)||
-                row.Command.StartsWith("TME.",StringComparison.OrdinalIgnoreCase)||
-                row.Command.StartsWith("TMB.",StringComparison.OrdinalIgnoreCase)||
-                row.Command.StartsWith("TM.",StringComparison.OrdinalIgnoreCase);
+            bool parameterColumn=SequenceParameterColumn(row.Command);
+            row.Condition=NormalizeSequencePredicate(row.Condition);
             bool skip=SequenceConditionTokens.Matches(row.Condition).Cast<Match>().Any(match=>
             {
-                string token=match.Value.ToUpperInvariant();
-                if(token.StartsWith("//",StringComparison.Ordinal))return false;
-                bool qualified=TelemetryReferences.HasPrefix(token);
-                return (qualified||SequenceParameterCode.IsMatch(token))&&
-                    !IsCcykReference(token);
+                string token=match.Value;
+                if((!Char.IsLetter(token[0])&&token[0]!='_')||SequenceExpressionKeywords.Contains(token))return false;
+                int next=match.Index+match.Length;
+                while(next<row.Condition.Length&&Char.IsWhiteSpace(row.Condition[next]))next++;
+                if(next<row.Condition.Length&&row.Condition[next]=='('&&token.IndexOf('.')<0)return false;
+                return !IsCcykReference(token);
             });
-            if(parameterColumn)row.Command="";
-            if(skip)row.Condition="";
+            if(parameterColumn){row.Command="";if(row.CellErrors!=null)row.CellErrors.Remove("Command");}
+            if(skip){row.Condition="";if(row.CellErrors!=null)row.CellErrors.Remove("Condition");}
             if((skip||parameterColumn)&&row.Condition.Length==0&&row.Command.Length==0&&(keyword.Length==0||keyword=="HOLD"))
                 row.Keyword="TEXT";
             return skip||parameterColumn;
         }
 
         private static bool IsCcykReference(string reference)
-        {return TelemetryReferences.CodeOf(reference).StartsWith("CCYK",StringComparison.OrdinalIgnoreCase);}
+        {return TelemetryReferences.CodeOf(reference.ToUpperInvariant()).StartsWith("CCYK",StringComparison.Ordinal);}
+
+        private string SequenceBoundSource(Parameter field,string specified)
+        {
+            if(String.IsNullOrWhiteSpace(specified)&&PacketSourceFor(field).Length==0&&Config.SourceIPs.Distinct().Skip(1).Any())return "";
+            return BoundSource(field,specified);
+        }
 
         private List<SequenceStep> CompileSequence(SequenceDefinition definition,double timeout,out List<string> errors,out List<string> warnings,HashSet<string> path=null,int depth=0,int[] budget=null,SequenceConfiguration context=null)
         {
@@ -150,13 +169,13 @@ namespace TelemetryMonitor
                 string prefix="第"+row.Row+"行：";
                 try
                 {
-                    if(row.CellErrors!=null && row.CellErrors.Count>0)throw new ArgumentException(String.Join("；",row.CellErrors.Values));
                     row.Keyword=(row.Keyword??"").Trim().ToUpperInvariant();if(row.Keyword=="PLUSE")row.Keyword="PAUSE";
                     row.Command=(row.Command??"").Trim();row.Condition=(row.Condition??"").Trim();row.Mark=(row.Mark??"").Trim();row.Expected=(row.Expected??"").Trim();row.Timeout=(row.Timeout??"").Trim();
                     if((row.Description??"").Length>4000 || row.Command.Length>80 || row.Condition.Length>20000 || row.Mark.Length>80 || row.Expected.Length>80 || row.Timeout.Length>80)throw new ArgumentException("单元格内容过长");
                     if(!new[]{"","TEXT","PAR","CHANGE","HOLD","PAUSE","CALL"}.Contains(row.Keyword))throw new ArgumentException("未知关键字："+row.Keyword);
-                    if(definition.Mode=="judge"&&(step.IgnoredJudgment=FilterSequenceJudgment(row)))
-                        warnings.Add(prefix+"序列判读仅检查CCYK参数；其他参数判据或参数代号已跳过");
+                    if((step.IgnoredJudgment=FilterSequenceJudgment(row)))
+                        warnings.Add(prefix+"序列仅检查CCYK参数；其他参数判据或参数代号已跳过");
+                    if(row.CellErrors!=null&&row.CellErrors.Count>0)throw new ArgumentException(String.Join("；",row.CellErrors.Values));
                     step.Inside=open>=0 && row.Keyword!="CHANGE";step.Hold=row.Keyword=="HOLD";
                     if(row.Keyword=="PAR"){if(open>=0)throw new ArgumentException("不允许嵌套PAR");open=index;}
                     else if(row.Keyword=="CHANGE"){if(open<0)throw new ArgumentException("CHANGE没有配对的PAR");step.Pair=open;steps[open].Pair=index;open=-1;}
@@ -204,7 +223,7 @@ namespace TelemetryMonitor
                             string name=reference.Substring(0,reference.LastIndexOf('.'));var matches=RuntimeReferences(name);
                             if(matches.Length!=1)throw new ArgumentException(name.StartsWith("TM.",StringComparison.Ordinal)&&NativeDecoder?"旧TM引用需选择来源，请在序列预览改为TME或TMB引用："+name:"参数不存在或对应多个SPP，请核对数据源映射："+name);
                             var field=matches[0];if(!field.Supported)throw new ArgumentException("参数解码定义不完整："+name);
-                            step.Predicate.Fields[reference]=new BoundTelemetry{Field=field,Source=BoundSource(field,definition.SourceIP)};
+                            step.Predicate.Fields[reference]=new BoundTelemetry{Field=field,Source=SequenceBoundSource(field,definition.SourceIP)};
                         }
                         foreach(string reference in step.Predicate.Program.EnumReferences){var f=step.Predicate.Fields[reference].Field;if((f.Enums==null||f.Enums.Count==0)&&(f.EnumRanges==null||f.EnumRanges.Count==0))throw new ArgumentException("INENUM参数没有可识别的注释枚举或区间："+reference);}
                     }
@@ -224,7 +243,13 @@ namespace TelemetryMonitor
             }
             if(open>=0)errors.Add("第"+steps[open].Row.Row+"行：PAR缺少CHANGE");
             foreach(var step in steps.Where(s=>s.Row.Keyword=="PAR" && s.Pair>=0))
-            {int index=steps.IndexOf(step);if(!steps.Skip(index+1).Take(step.Pair-index-1).Any(s=>!s.Hold && (s.Code.Length>0 || s.Predicate!=null || s.LaunchJudgment || s.IgnoredJudgment)))errors.Add("第"+step.Row.Row+"行：并行段需要至少一个普通参数或指令项作为完成条件，不能只有HOLD或注释");}
+            {
+                int index=steps.IndexOf(step);
+                var members=steps.Skip(index+1).Take(step.Pair-index-1).ToArray();
+                bool onlyText=members.Length>0&&members.All(s=>s.Row.Keyword=="TEXT");
+                if(!onlyText&&!members.Any(s=>!s.Hold&&(s.Code.Length>0||s.Predicate!=null||s.LaunchJudgment||s.IgnoredJudgment)))
+                    errors.Add("第"+step.Row.Row+"行：并行段需要普通参数、指令或按时完成的说明行，不能只有HOLD或空段");
+            }
             return steps;
         }
         private static string SequenceCommandSignature(SequenceStep step,ObservedCommand entry)

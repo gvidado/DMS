@@ -14,21 +14,23 @@ namespace TelemetryMonitor
         }
         private object SequenceParameterDiagnostic(SequenceStepRun row,string reference,BoundTelemetry bound)
         {
-            var h=RuleHistory(bound.Field,bound.Source);var latest=h==null?null:h.Latest;Reading displayed;Values.TryGetValue(bound.Field.Id,out displayed);
+            var h=SequenceHistory(bound);var latest=h==null?null:h.Latest;Reading displayed;Values.TryGetValue(bound.Field.Id,out displayed);
+            bool automaticSource=String.IsNullOrEmpty(bound.Source);
+            string source=automaticSource?(latest==null?"":latest.SourceIP):bound.Source;
             var sample=SequenceSample(h,reference);
             bool previous=SequenceSampleIndex(reference)>0;
             long baseline;row.Baselines.TryGetValue(reference,out baseline);string block=SequenceInputBlock(row,reference,h,sample);
             string timeUtc=previous?(sample==null?"":sample.timeUtc):(latest==null?"":BeijingTime.Iso(latest.Time));
             string value=previous?(sample==null?"":sample.valueText):(latest==null?"":latest.EngineeringText);
             int? frame=previous?(sample==null?null:(int?)sample.sequence):(latest==null?null:(int?)latest.Sequence);
-            return new{reference,name=bound.Field.Name,sourceIP=bound.Source,packet=bound.Field.PacketName??"",
+            return new{reference,name=bound.Field.Name,sourceIP=source,automaticSource,packet=bound.Field.PacketName??"",
                 value=value,
                 status=previous&&sample==null&&latest!=null?"历史样本不足":latest==null?"未接收":DisplayReadingStatus(latest),
                 time=String.IsNullOrEmpty(timeUtc)?"":timeUtc.Substring(0,23).Replace('T',' '),
                 timeUtc=timeUtc??"",ageSeconds=latest==null?null:(double?)(HistoryAgeMs(h)/1000),frame,
                 sample=sample==null?0:sample.sampleNumber,baseline,eligibleForStep=block.Length==0,blockedReason=block,
                 latestDisplayedSource=displayed==null?"":displayed.SourceIP,latestDisplayedValue=displayed==null?"":displayed.EngineeringText,
-                displaySourceMatchesBinding=displayed!=null && displayed.SourceIP==bound.Source};
+                displaySourceMatchesBinding=displayed!=null&&displayed.SourceIP==source};
         }
         internal object SequenceDiagnostic(string id,string mode,string runId="")
         {

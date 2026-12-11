@@ -46,7 +46,14 @@ namespace TelemetryMonitor
         }
     }
     internal sealed class CommandMatch
-    {internal bool BCPriority;internal ObservedCommand[] Entries=new ObservedCommand[0];}
+    {
+        internal bool BCPriority;
+        internal ObservedCommand[] Entries=new ObservedCommand[0];
+        internal bool IncludesDestination(ObservedCommand entry,string destination,bool multicast)
+        {return BCPriority||multicast||entry.DestinationIPs.Contains(destination);}
+        internal bool IncludesCategory(ObservedCommand entry,CommandCategory category,string destination,bool multicast)
+        {return BCPriority?category.Kind=="BC":multicast||ObservedCommands.CategoryMatches(entry,category,destination);}
+    }
 
     public sealed partial class ObservedCommands
     {
@@ -96,13 +103,14 @@ namespace TelemetryMonitor
         internal static HashSet<string> MatchingCodes(CommandMatch match,string destination,IEnumerable<TCBinding> bindings)
         {
             var codes=new HashSet<string>();
+            bool multicast=SendMonitorSettings.IsMulticast(destination);
             foreach(var entry in match.Entries)
             {
-                foreach(var category in entry.Categories.Where(c=>match.BCPriority?c.Kind=="BC":CategoryMatches(entry,c,destination)))codes.Add(category.Code);
+                foreach(var category in entry.Categories.Where(c=>match.IncludesCategory(entry,c,destination,multicast)))codes.Add(category.Code);
                 foreach(var binding in bindings.Where(b=>entry.MatchesNumber(b.Number)))
                 {
                     var category=entry.Categories.FirstOrDefault(c=>c.Code==binding.Code);
-                    if(category==null||(match.BCPriority?category.Kind=="BC":CategoryMatches(entry,category,destination)))codes.Add(binding.Code);
+                    if(category==null||match.IncludesCategory(entry,category,destination,multicast))codes.Add(binding.Code);
                 }
             }
             return codes;

@@ -43,7 +43,7 @@ namespace TelemetryMonitor
             if(ConfigurationEditing){foreach(string code in names)ResolveCommandCode(code);return;}
             if(!Listening || !Outgoing.IsRunning)throw new ArgumentException("含TC事件的规则需真实监听和发送监视运行；仅解码预览不产生TC事件");
             if(!Outgoing.CanObserveSource(Outgoing.Commands.BindingSource))throw new ArgumentException("发送监视筛选范围未包含TC指令库的来源IP");
-            foreach(string name in names){var entry=ResolveCommandCode(name);var category=entry.Categories.FirstOrDefault(c=>"TC."+c.Code==name);if(category!=null && !((entry.STC||ObservedCommands.IsFlexibleKind(category.Kind))?category.DestinationIPs.ToArray():ObservedCommands.KindDestinations(category.Kind)).Any(ip=>Outgoing.CanObserve(Outgoing.Commands.BindingSource,ip)))throw new ArgumentException("发送监视目的IP未覆盖"+name+"的类别");}
+            foreach(string name in names){var entry=ResolveCommandCode(name);var category=entry.Categories.FirstOrDefault(c=>"TC."+c.Code==name);if(category!=null && !Outgoing.CanObserveCommand((entry.STC||ObservedCommands.IsFlexibleKind(category.Kind))?category.DestinationIPs.ToArray():ObservedCommands.KindDestinations(category.Kind)))throw new ArgumentException("发送监视目的IP未覆盖"+name+"的类别");}
         }
         public object CommandBindingList(int page,string search)
         {

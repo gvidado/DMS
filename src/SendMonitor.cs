@@ -15,6 +15,14 @@ namespace TelemetryMonitor
         public string SourceIP = "192.168.1.16", DestinationIP, InterfaceId = "";
         public string[] SourceIPs, DestinationIPs;
         public int DestinationPort;
+        public bool IncludeCommandMulticast = true;
+        internal static bool IsMulticast(string destination)
+        {
+            IPAddress address;
+            if(!IPAddress.TryParse(destination,out address)||address.AddressFamily!=AddressFamily.InterNetwork)return false;
+            byte prefix=address.GetAddressBytes()[0];
+            return prefix>=224&&prefix<=239;
+        }
         public void Validate()
         {
             SourceIPs = Hosts(SourceIPs ?? new[] { SourceIP }, "来源IP列表"); DestinationIPs = Hosts(DestinationIPs ?? (DestinationIP == null ? new[] { "192.168.1.111", "192.168.1.112", "192.168.1.113", "192.168.1.137" } : new[] { DestinationIP }), "目的IP列表");
@@ -41,6 +49,32 @@ namespace TelemetryMonitor
             return ip.ToString();
         }
     }
+    internal sealed class SendMonitorFilter
+    {
+        private readonly HashSet<string> sources,destinations;
+        private readonly int destinationPort;
+        private readonly bool includeCommandMulticast;
+        internal readonly string Expression;
+
+        internal SendMonitorFilter(SendMonitorSettings settings)
+        {
+            sources=new HashSet<string>(settings.SourceIPs);destinations=new HashSet<string>(settings.DestinationIPs);
+            destinationPort=settings.DestinationPort;includeCommandMulticast=settings.IncludeCommandMulticast;
+            string selected="("+String.Join(" or ",settings.DestinationIPs.Select(ip=>"dst host "+ip))+")";
+            if(destinationPort!=0)selected="("+selected+" and dst port "+destinationPort.ToString(CultureInfo.InvariantCulture)+")";
+            if(includeCommandMulticast)
+                selected="("+selected+" or (dst host "+CommandSendConfiguration.MulticastAddress+
+                    " and dst port "+CommandSendConfiguration.MulticastPort.ToString(CultureInfo.InvariantCulture)+"))";
+            Expression="ip and udp and ("+String.Join(" or ",settings.SourceIPs.Select(ip=>"src host "+ip))+") and "+selected;
+        }
+
+        internal bool Accepts(CaptureFrame frame)
+        {
+            if(!sources.Contains(frame.SourceIP))return false;
+            return (destinations.Contains(frame.DestinationIP)&&(destinationPort==0||frame.DestinationPort==destinationPort))||
+                (includeCommandMulticast&&frame.DestinationIP==CommandSendConfiguration.MulticastAddress&&frame.DestinationPort==CommandSendConfiguration.MulticastPort);
+        }
+    }
     internal sealed class SendRecord
     {
         internal string HistoryEventId=Guid.NewGuid().ToString("N");
@@ -63,7 +97,11 @@ namespace TelemetryMonitor
         private readonly Action<string, string> note;
         public readonly ObservedCommands Commands;
         internal event Action<SendRecord> Captured;
-        internal bool CanObserve(string source,string destination){lock(gate)return settings.SourceIPs.Contains(source) && settings.DestinationIPs.Contains(destination);}
+        internal bool CanObserveCommand(IEnumerable<string> destinations)
+        {
+            lock(gate)return settings.IncludeCommandMulticast||settings.DestinationIPs.Any(SendMonitorSettings.IsMulticast)||
+                destinations.Any(settings.DestinationIPs.Contains);
+        }
         internal bool CanObserveSource(string source){lock(gate)return settings.SourceIPs.Contains(source);}
         private SendMonitorSettings settings;
         private Thread worker;
@@ -113,9 +151,8 @@ namespace TelemetryMonitor
             if (adapter == null) throw new InvalidOperationException("找不到覆盖全部来源IP的抓包网卡。来源IP列表须属于本机同一块网卡，请检查地址或选择网卡");
             string[] missing = options.SourceIPs.Where(ip => !Belongs(adapter, ip)).ToArray();
             if (missing.Length > 0) throw new InvalidOperationException("以下来源IP不属于所选网卡：" + String.Join(", ", missing) + "。请使用同一网卡的本机地址");
-            string expression = "ip and udp and (" + String.Join(" or ", options.SourceIPs.Select(ip => "src host " + ip)) + ") and (" + String.Join(" or ", options.DestinationIPs.Select(ip => "dst host " + ip)) + ")";
-            if (options.DestinationPort != 0) expression += " and dst port " + options.DestinationPort;
-            IntPtr handle = NativeCapture.Open(adapter.id, expression);
+            var filter=new SendMonitorFilter(options);
+            IntPtr handle = NativeCapture.Open(adapter.id, filter.Expression);
             int link = NativeCapture.Link(handle);
             // pcap_datalink uses DLT_RAW=12 on Windows; pcapng uses LINKTYPE_RAW=101.
             if (link == 12) link = 101;
@@ -125,15 +162,33 @@ namespace TelemetryMonitor
             {
                 if (Active) { NativeCapture.Close(handle); throw new InvalidOperationException("发送监视已启动"); }
                 if(!preserveRecords)Reset(); cancel.Reset(); state = "running"; adapterName = adapter.name; if(!preserveRecords||started.Length==0)started = BeijingTime.Format(DateTime.UtcNow,"yyyy-MM-dd HH:mm:ss.fff"); long current = ++epoch;
-                worker = new Thread(() => Run(handle, link, options, current)) { IsBackground = true, Name = "Outgoing UDP packet capture" };
+                worker = new Thread(() => Run(handle, link, filter, adapter.id, current)) { IsBackground = true, Name = "Outgoing UDP packet capture" };
                 try { worker.Start(); } catch { state = "stopped"; NativeCapture.Close(handle); throw; }
             }
-            note("info", "发送报文监视已启动：" + String.Join(", ", options.SourceIPs) + " → " + String.Join(", ", options.DestinationIPs) + "；网卡：" + adapter.name + (preserveRecords?"；保留原计数和记录":"；计数已清零"));
+            string group=options.IncludeCommandMulticast?"；组播 "+CommandSendConfiguration.MulticastAddress+":"+CommandSendConfiguration.MulticastPort:"";
+            note("info", "发送报文监视已启动：" + String.Join(", ", options.SourceIPs) + " → " + String.Join(", ", options.DestinationIPs) + group + "；网卡：" + adapter.name + (preserveRecords?"；保留原计数和记录":"；计数已清零"));
         }
-        private void Run(IntPtr handle, int link, SendMonitorSettings options, long current)
+        internal string RecordCapturedDatagram(CaptureFrame frame,byte[] networkFrame,string adapter,DateTime timestamp,long monotonic,bool knownTime,long current)
+        {
+            // Resolve/collect the command before publishing its send record.
+            string commandError=Commands.Observe(frame.SourceIP,frame.DestinationIP,frame.Payload,timestamp);
+            lock(gate)
+            {
+                if(epoch!=current)return null;
+                total++;
+                recent.Enqueue(new SendRecord{Id=++nextRecordId,Time=timestamp,ObservedMonotonic=monotonic,CaptureInterfaceId=adapter,
+                    CaptureTimeKnown=knownTime,SourceIP=frame.SourceIP,SourcePort=frame.SourcePort,DestinationIP=frame.DestinationIP,
+                    DestinationPort=frame.DestinationPort,Payload=frame.Payload,NetworkFrame=networkFrame});
+                while(recent.Count>RecentRecordLimit)recent.Dequeue();bytes+=frame.Payload.Length;revision++;
+            }
+            var onCaptured=Captured;
+            if(onCaptured!=null)onCaptured(new SendRecord{Time=timestamp,ObservedMonotonic=monotonic,CaptureInterfaceId=adapter,
+                CaptureTimeKnown=knownTime,SourceIP=frame.SourceIP,SourcePort=frame.SourcePort,DestinationIP=frame.DestinationIP,DestinationPort=frame.DestinationPort,Payload=frame.Payload});
+            return commandError;
+        }
+        private void Run(IntPtr handle, int link, SendMonitorFilter filter,string adapter,long current)
         {
             DateTime nextStats = DateTime.UtcNow; bool warnedDrop = false, warnedUnsupported = false; string commandWarning = "";
-            var sources = new HashSet<string>(options.SourceIPs); var destinations = new HashSet<string>(options.DestinationIPs);
             try
             {
                 while (!cancel.WaitOne(0))
@@ -154,23 +209,14 @@ namespace TelemetryMonitor
                             lock (gate) { if (captured < original) truncated++; else unsupported++; }
                             if (!warnedUnsupported) { warnedUnsupported = true; note("warn", "发送监视发现截断、分片或无法解析的UDP报文，未计入完整报文数；请查看发送监视诊断"); }
                         }
-                        else
+                        else if(filter.Accepts(frame))
                         {
                             uint seconds=unchecked((uint)Marshal.ReadInt32(header,0));int microseconds=Marshal.ReadInt32(header,4);bool captureTimeKnown=seconds>0&&microseconds>=0&&microseconds<1000000;
                             DateTime timestamp=captureTimeKnown?new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(seconds).AddTicks((long)microseconds*10):EventStamp.PreciseUtcNow();
-                            if(!sources.Contains(frame.SourceIP)||!destinations.Contains(frame.DestinationIP)||(options.DestinationPort!=0&&frame.DestinationPort!=options.DestinationPort))continue;
-                            // Publish recent rows after the catalog has resolved/collected the command.
-                            string commandError = Commands.Observe(frame.SourceIP, frame.DestinationIP, frame.Payload, timestamp);
-                            lock (gate)
-                            {
-                                if (epoch != current) return;
-                                total++;
-                                recent.Enqueue(new SendRecord { Id = ++nextRecordId, Time = timestamp, ObservedMonotonic=observedMonotonic,CaptureInterfaceId=options.InterfaceId,CaptureTimeKnown=captureTimeKnown,SourceIP = frame.SourceIP, SourcePort = frame.SourcePort, DestinationIP = frame.DestinationIP, DestinationPort = frame.DestinationPort, Payload = frame.Payload, NetworkFrame = packet });
-                                while (recent.Count > RecentRecordLimit) recent.Dequeue(); bytes += frame.Payload.Length; revision++;
-                            }
+                            string commandError=RecordCapturedDatagram(frame,packet,adapter,timestamp,observedMonotonic,captureTimeKnown,current);
+                            if(commandError==null)return;
                             if (commandError != "" && commandError != commandWarning) note("warn", commandError);
                             commandWarning = commandError;
-                            var onCaptured=Captured;if(onCaptured!=null)onCaptured(new SendRecord{Time=timestamp,ObservedMonotonic=observedMonotonic,CaptureInterfaceId=options.InterfaceId,CaptureTimeKnown=captureTimeKnown,SourceIP=frame.SourceIP,SourcePort=frame.SourcePort,DestinationIP=frame.DestinationIP,DestinationPort=frame.DestinationPort,Payload=frame.Payload});
                         }
                     }
                     if (DateTime.UtcNow >= nextStats)
@@ -208,6 +254,7 @@ namespace TelemetryMonitor
             var command=Commands.Describe(record.SourceIP,record.DestinationIP,record.Payload);
             return new { id = record.Id, time = BeijingTime.Format(record.Time,"yyyy-MM-dd HH:mm:ss.ffffff"), source = record.SourceIP + ":" + record.SourcePort,
                 destination = record.DestinationIP + ":" + record.DestinationPort, length = record.Payload.Length,
+                multicast=SendMonitorSettings.IsMulticast(record.DestinationIP),
                 commandMatched=command.Matched,commandCode=command.Code,commandName=command.Name,
                 preview = Hex(record.Payload.Take(32).ToArray()) + (record.Payload.Length > 32 ? " …" : "") };
         }

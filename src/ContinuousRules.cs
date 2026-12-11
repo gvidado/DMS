@@ -153,10 +153,14 @@ namespace TelemetryMonitor
             r.SourceIP=(r.SourceIP??"").Trim();
             if(r.Bindings.Count>256 || r.Bindings.Any(p=>p.Value==null || !System.Text.RegularExpressions.Regex.IsMatch(p.Key,@"^(?:TM|TME|TMB)\.[\p{L}_][\p{L}\p{Nd}_]*$")))throw new ArgumentException("附加参数绑定格式无效");
         }
+        private string PacketSourceFor(Parameter field)
+        {
+            var packet=decoder==null?null:decoder.Packets.FirstOrDefault(p=>p.Id==field.PacketId);
+            return packet==null?"":packet.SourceIP??"";
+        }
         private string BoundSource(Parameter field,string specified,string fallback="")
         {
-            string source=(specified??"").Trim(),packetSource="";
-            if(NativeDecoder){var packet=decoder.Packets.FirstOrDefault(p=>p.Id==field.PacketId);if(packet!=null)packetSource=packet.SourceIP??"";}
+            string source=(specified??"").Trim(),packetSource=PacketSourceFor(field);
             if(source.Length==0 && packetSource.Length>0)source=packetSource;
             if(source.Length==0)source=fallback;
             if(source.Length==0){var ips=Config.SourceIPs.Distinct().ToArray();if(ips.Length!=1)throw new ArgumentException("参数"+field.Reference+"所属SPP尚未限定来源，且监听包含多个IP；请在SPP配置明确来源，或使用规则的可选IP绑定");source=ips[0];}

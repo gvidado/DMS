@@ -57,9 +57,10 @@ namespace TelemetryMonitor
             lock(gate)
             {
                 if(!ready || source!=configuration.SourceIP)return new CommandDisplay();
-                var match=MatchCommand(payload);var entries=match.Entries.Where(e=>match.BCPriority||e.DestinationIPs.Contains(destination)).OrderBy(e=>e.Number).ToArray();
+                var match=MatchCommand(payload);bool multicast=SendMonitorSettings.IsMulticast(destination);
+                var entries=match.Entries.Where(e=>match.IncludesDestination(e,destination,multicast)).OrderBy(e=>e.Number).ToArray();
                 if(entries.Length==0)return new CommandDisplay();
-                var codes=entries.SelectMany(entry=>entry.Categories.Where(category=>match.BCPriority?category.Kind=="BC":CategoryMatches(entry,category,destination)).Select(category=>category.Code)).Distinct().ToArray();
+                var codes=entries.SelectMany(entry=>entry.Categories.Where(category=>match.IncludesCategory(entry,category,destination,multicast)).Select(category=>category.Code)).Distinct().ToArray();
                 return new CommandDisplay{Matched=true,Code=String.Join(" / ",codes),Name=String.Join(" / ",entries.Select(entry=>entry.Name).Distinct())};
             }
         }
@@ -93,10 +94,6 @@ namespace TelemetryMonitor
         private static string Key(byte[] payload,int storedInterfaceBytes=0)
         {
             using (SHA256 digest = SHA256.Create()) return Convert.ToBase64String(digest.ComputeHash(CommandEnvelope.ObservedIdentity(payload,storedInterfaceBytes)));
-        }
-        internal ObservedCommand[] MatchingEntries(byte[] payload)
-        {
-            return MatchCommand(payload).Entries;
         }
         private void AddIndex(ObservedCommand entry, byte[] payload)
         {
@@ -201,10 +198,12 @@ namespace TelemetryMonitor
                 if (!ready) return error;
                 try
                 {
-                    destination=IPv4(destination);string hex = Hex(payload);
+                    destination=IPv4(destination);
                     var matches=MatchCommand(payload).Entries;
                     if(matches.Length>0)
                     {
+                        // The shared group is a transport for known commands, not a new device route.
+                        if(SendMonitorSettings.IsMulticast(destination))return error;
                         var additions=matches.Where(existing=>!existing.DestinationIPs.Contains(destination)).ToArray();if(additions.Length==0)return error;
                         var previousCounters=new Dictionary<string,long>(configuration.NextCategoryNumbers);
                         var updates=new List<Tuple<ObservedCommand,ObservedCommand>>();
@@ -222,7 +221,7 @@ namespace TelemetryMonitor
                     }
                     if (configuration.NextNumber < 1 || configuration.NextNumber == Int64.MaxValue) throw new InvalidOperationException("指令编号已超出可用范围");
                     long number = configuration.NextNumber;
-                    var entry = new ObservedCommand { Number = number, Name = "指令" + number.ToString(CultureInfo.InvariantCulture), DestinationIP = destination, DestinationIPs=new List<string>{destination}, PayloadHex = hex, Length = payload.Length, FirstSeenUtc = time.ToUniversalTime().ToString("o") };
+                    var entry = new ObservedCommand { Number = number, Name = "指令" + number.ToString(CultureInfo.InvariantCulture), DestinationIP = destination, DestinationIPs=new List<string>{destination}, PayloadHex = Hex(payload), Length = payload.Length, FirstSeenUtc = time.ToUniversalTime().ToString("o") };
                     var previousCategoryCounters=new Dictionary<string,long>(configuration.NextCategoryNumbers);EnsureCategories(configuration,entry);
                     configuration.Commands.Add(entry); configuration.NextNumber++;
                     try { SaveFile(true); }

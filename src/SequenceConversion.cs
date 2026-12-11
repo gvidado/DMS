@@ -51,7 +51,7 @@ namespace TelemetryMonitor
                     row.Command=commandBefore;row.Condition=(row.Condition??"").Trim();
                     if(IsSequenceMark((row.Mark??"").Trim()))row.Mark=row.Mark.Trim().ToUpperInvariant();
                     row.Expected=NormalizeSequenceExpected(row.Expected);
-                    bool filtered=definition.Mode=="judge"&&FilterSequenceJudgment(row,includeText:true);
+                    bool filtered=FilterSequenceJudgment(row,includeText:true);
                     bool reclassified=false;
                     if(row.Condition.Length>0&&aliases.Count>0)
                     {
@@ -68,7 +68,7 @@ namespace TelemetryMonitor
                     if(filtered||reclassified)reports.Add(new SequenceConversionEntry{sheet=definition.Sheet,row=row.Row,
                         before=commandBefore,after=row.Command,keywordBefore=keywordBefore,keywordAfter=row.Keyword,markBefore=markBefore,markAfter=row.Mark,
                         status=filtered?"已清理判读要求":"已更新TMB引用",
-                        reason=filtered?"序列判读仅检查CCYK；已清理参数列或判据，保留同一行的有效指令与计时":
+                        reason=filtered?"序列仅检查CCYK；已清理参数列或判据，保留同一行的有效指令与计时":
                             "依据唯一已配置的SPP将外层来源1202或1422的旧TME引用更新为TMB"});
                 }
                 return reports;
@@ -120,9 +120,8 @@ namespace TelemetryMonitor
                     string keyword=(row.Keyword??"").Trim().ToUpperInvariant();
                     bool pause=keyword=="PLUSE"||keyword=="PAUSE";
                     bool control=new[]{"PAR","CHANGE","HOLD"}.Contains(keyword);
-                    bool parameter=(definition.Mode=="judge"&&SequenceParameterCode.IsMatch(before))||
-                        Regex.IsMatch(before,@"^(TM|TME|TMB|this)\.",RegexOptions.IgnoreCase)
-                        || (before.Length==0&&!String.IsNullOrWhiteSpace(row.Condition));
+                    bool parameter=(!commandCodes.Contains(before)&&SequenceParameterColumn(before))||
+                        (before.Length==0&&!String.IsNullOrWhiteSpace(row.Condition));
                     var commandCandidates=parameter?new List<string>():match(before);
                     var descriptionCandidates=match(row.Description??"")
                         .Where(code=>Regex.IsMatch(code,@"^(BC|YKE|YKM|PSS|ZK)[0-9]+$",RegexOptions.IgnoreCase)).ToList();
