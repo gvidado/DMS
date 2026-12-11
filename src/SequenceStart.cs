@@ -40,11 +40,14 @@ namespace TelemetryMonitor
             if(Double.IsNaN(start.F0) || Double.IsInfinity(start.F0) || start.F0<0 || start.F0>604800 ||
                 (start.T0.HasValue && (Double.IsNaN(start.T0.Value) || Double.IsInfinity(start.T0.Value) || start.T0.Value<0 || start.T0.Value>604800)))
                 throw new ArgumentException("启动计时须为0至604800秒");
-            int index=SequenceStartIndex(steps,start);bool t0=start.T0.HasValue;
+            int index=SequenceStartIndex(steps,start);var marks=new HashSet<string>(StringComparer.Ordinal);
+            if(start.T0.HasValue)marks.Add("T0");
             foreach(var step in steps.Skip(index))
             {
-                if(step.Absolute && !t0)throw new ArgumentException("原表第"+step.Row.Row+"行使用T0，但之前的T0标志行已跳过；请在启动窗口填写T0已过去秒数，或从T0标志行之前开始");
-                if(step.Row.Mark.Equals("T0",StringComparison.OrdinalIgnoreCase))t0=true;
+                string anchor=step.TimeAnchor;
+                if(anchor.Length>0&&!marks.Contains(anchor))throw new ArgumentException("原表第"+step.Row.Row+"行使用"+anchor+
+                    "，但之前的"+anchor+"标志行已跳过；"+(anchor=="T0"?"请在启动窗口填写T0已过去秒数，或":"请")+"从"+anchor+"标志行或更早的行开始");
+                if(step.Row.Mark.Length>0)marks.Add(step.Row.Mark);
             }
         }
         private void InitializeSequenceStart(List<SequenceStep> steps,SequenceStartOptions options)
@@ -53,8 +56,9 @@ namespace TelemetryMonitor
             var start=options==null?new SequenceStartOptions():SequenceClone(options);
             int index=SequenceStartIndex(steps,start);start.StartRow=steps[index].Row.Row;CurrentSequence.Start=start;
             sequencePosition=index;sequenceGroup=sequenceGroupEnd=-1;sequencePrevious=start.F0;
-            sequenceT0=start.T0.HasValue?(double?)(start.F0-start.T0.Value):null;CurrentSequence.T0Preset=start.T0.HasValue;
-            sequenceT0At=start.T0.HasValue?BeijingTime.Now.AddSeconds(-start.T0.Value).ToString("yyyy-MM-dd HH:mm:ss.fff"):"";
+            CurrentSequence.Marks.Clear();CurrentSequence.T0Preset=start.T0.HasValue;
+            if(start.T0.HasValue)CurrentSequence.Marks["T0"]=new SequenceTimeMarker{Position=start.F0-start.T0.Value,
+                EstablishedAt=BeijingTime.Now.AddSeconds(-start.T0.Value).ToString("yyyy-MM-dd HH:mm:ss.fff")};
             foreach(var row in sequenceRows.Take(index))
             {row.Terminal=true;row.Status="已跳过";row.Reason="从原表第"+start.StartRow+"行启动，此项未执行";}
             if(steps[index].Inside)

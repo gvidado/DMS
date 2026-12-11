@@ -13,8 +13,7 @@ namespace TelemetryMonitor
         public SequenceDefinition Definition;
         public readonly Stopwatch Clock=new Stopwatch();
         public double PausedSeconds,PauseBegan,Previous;
-        public double? T0;
-        public string T0At="";
+        public readonly Dictionary<string,SequenceTimeMarker> Marks=new Dictionary<string,SequenceTimeMarker>(StringComparer.Ordinal);
         public bool T0Preset;
         public SequenceStartOptions Start=new SequenceStartOptions();
         public int Position,Group=-1,GroupEnd=-1;
@@ -24,6 +23,11 @@ namespace TelemetryMonitor
         public string DecoderRevision="",TCRevision="",SendRevision="";
         public object FrozenSummary;
         public bool DetailsArchived;
+    }
+    internal sealed class SequenceTimeMarker
+    {
+        public double Position;
+        public string EstablishedAt;
     }
     internal sealed class SequenceCapturedEvent
     {public SendRecord Record;public Dictionary<string,long> Generations;public double Time;}

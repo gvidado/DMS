@@ -21,8 +21,6 @@ namespace TelemetryMonitor
         private double sequencePausedSeconds {get{return CurrentSequence.PausedSeconds;}set{CurrentSequence.PausedSeconds=value;}}
         private double sequencePauseBegan {get{return CurrentSequence.PauseBegan;}set{CurrentSequence.PauseBegan=value;}}
         private double sequencePrevious {get{return CurrentSequence.Previous;}set{CurrentSequence.Previous=value;}}
-        private double? sequenceT0 {get{return CurrentSequence.T0;}set{CurrentSequence.T0=value;}}
-        private string sequenceT0At {get{return CurrentSequence.T0At;}set{CurrentSequence.T0At=value;}}
         private int sequencePosition {get{return CurrentSequence.Position;}set{CurrentSequence.Position=value;}}
         private int sequenceGroup {get{return CurrentSequence.Group;}set{CurrentSequence.Group=value;}}
         private int sequenceGroupEnd {get{return CurrentSequence.GroupEnd;}set{CurrentSequence.GroupEnd=value;}}
@@ -58,8 +56,11 @@ namespace TelemetryMonitor
         }
         internal object SequenceSummaryCore()
         {
-            lock(Gate){if(CurrentSequence.FrozenSummary!=null)return CurrentSequence.FrozenSummary;double elapsed=SequenceNow;return new{running=sequenceRunning,paused=sequencePaused,runId=sequenceRunId,controlRevision=Interlocked.Read(ref CurrentSequence.Generation),parentRunId=CurrentSequence.ParentRunId,origin=CurrentSequence.Origin,id=sequenceDefinition==null?"":sequenceDefinition.Id,mode=sequenceDefinition==null?"":sequenceDefinition.Mode,
-                code=sequenceDefinition==null?"":sequenceDefinition.Code,name=sequenceDefinition==null?"":sequenceDefinition.Name,reason=sequenceReason,startedAt=sequenceStartedAt,elapsed,sessionElapsed=sequenceClock.Elapsed.TotalSeconds,startRow=CurrentSequence.Start.StartRow,initialF0=CurrentSequence.Start.F0,initialT0=CurrentSequence.Start.T0,t0Preset=CurrentSequence.T0Preset,skipped=sequenceRows.Count(r=>r.Status=="已跳过"),t0=sequenceT0,t0EstablishedAt=sequenceT0At,t0Elapsed=sequenceT0.HasValue?(double?)Math.Max(0,elapsed-sequenceT0.Value):null,
+            lock(Gate){if(CurrentSequence.FrozenSummary!=null)return CurrentSequence.FrozenSummary;double elapsed=SequenceNow;
+                SequenceTimeMarker t0;CurrentSequence.Marks.TryGetValue("T0",out t0);
+                return new{running=sequenceRunning,paused=sequencePaused,runId=sequenceRunId,controlRevision=Interlocked.Read(ref CurrentSequence.Generation),parentRunId=CurrentSequence.ParentRunId,origin=CurrentSequence.Origin,id=sequenceDefinition==null?"":sequenceDefinition.Id,mode=sequenceDefinition==null?"":sequenceDefinition.Mode,
+                code=sequenceDefinition==null?"":sequenceDefinition.Code,name=sequenceDefinition==null?"":sequenceDefinition.Name,reason=sequenceReason,startedAt=sequenceStartedAt,elapsed,sessionElapsed=sequenceClock.Elapsed.TotalSeconds,startRow=CurrentSequence.Start.StartRow,initialF0=CurrentSequence.Start.F0,initialT0=CurrentSequence.Start.T0,t0Preset=CurrentSequence.T0Preset,skipped=sequenceRows.Count(r=>r.Status=="已跳过"),t0=t0==null?(double?)null:t0.Position,t0EstablishedAt=t0==null?"":t0.EstablishedAt,t0Elapsed=t0==null?(double?)null:Math.Max(0,elapsed-t0.Position),
+                timeMarkers=CurrentSequence.Marks.Select(pair=>new{name=pair.Key,position=pair.Value.Position,establishedAt=pair.Value.EstablishedAt,elapsed=Math.Max(0,elapsed-pair.Value.Position)}).ToArray(),
                 pausedSeconds=sequencePausedSeconds+(sequencePaused?RuleSeconds()-sequencePauseBegan:0),total=sequenceRows.Count,completed=sequenceRows.Count(r=>r.Terminal&&r.Status!="已跳过"),abnormal=sequenceRows.Count(r=>r.HadFailure),
                 currentRow=sequenceRunning&&sequenceRows.Count>0?sequenceRows[SequenceFocusIndex()].Step.Row.Row:0,currentIndex=SequenceFocusIndex(),currentPage=SequenceFocusIndex()/50+1,inParallel=sequenceGroup>=0};}
         }
@@ -168,8 +169,15 @@ namespace TelemetryMonitor
             if(row.Activated)return;row.Activated=true;row.ActivatedAt=SequenceNow;CurrentSequence.ActiveRows.Add(row);
             if(row.Step.Row.Keyword!="PAUSE")
             {
-                if(row.Step.Absolute && !sequenceT0.HasValue){SequenceFail(row,"异常","计时基准T0未建立");return;}
-                row.Planned=(row.Step.FromStart?0:row.Step.Absolute?sequenceT0.Value:relativeBase)+row.Step.Delay;row.Due=Math.Max(Math.Max(row.ActivatedAt,row.Planned.Value),relativeBase+(sequenceDefinition.Mode=="execute"&&row.Step.Row.Keyword!="TEXT"?SequenceMinimumInterval:0));row.Status="等待计划时间";
+                double basis=row.Step.FromStart?0:relativeBase;
+                string anchor=row.Step.TimeAnchor;
+                if(anchor.Length>0)
+                {
+                    SequenceTimeMarker mark;
+                    if(!CurrentSequence.Marks.TryGetValue(anchor,out mark)){SequenceFail(row,"异常","计时基准"+anchor+"未建立");return;}
+                    basis=mark.Position;
+                }
+                row.Planned=basis+row.Step.Delay;row.Due=Math.Max(Math.Max(row.ActivatedAt,row.Planned.Value),relativeBase+(sequenceDefinition.Mode=="execute"&&row.Step.Row.Keyword!="TEXT"?SequenceMinimumInterval:0));row.Status="等待计划时间";
             }
             else{row.Due=SequenceNow;row.Status="待开始";}
         }
@@ -199,7 +207,14 @@ namespace TelemetryMonitor
         {
             if(row.Terminal)return;row.Terminal=true;CurrentSequence.ActiveRows.Remove(row);row.Status=row.HadFailure?"异常":"通过";row.Finished=SequenceNow;row.FinishedAt=BeijingTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
             if(!row.HadFailure && row.Step.NextDefinition==null)row.Reason="";
-            if(row.Step.Row.Mark.Equals("T0",StringComparison.OrdinalIgnoreCase) && !row.HadFailure){sequenceT0=row.Finished;sequenceT0At=row.FinishedAt;CurrentSequence.T0Preset=false;}
+            string mark=row.Step.Row.Mark;
+            if(mark.Length>0&&!row.HadFailure)
+            {
+                CurrentSequence.Marks[mark]=new SequenceTimeMarker{Position=row.Finished.Value,EstablishedAt=row.FinishedAt};
+                if(mark=="T0")CurrentSequence.T0Preset=false;
+            }
+            if(row.Step.IgnoredJudgment&&row.Step.Predicate==null&&!row.HadFailure)
+                row.Reason="仅判读CCYK参数，已跳过本行其他判据";
             SequenceRecordRow(row);
         }
         private void SequenceFail(SequenceStepRun row,string status,string reason)

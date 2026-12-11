@@ -2,9 +2,9 @@
 
 面向分系统测试与半实物仿真的离线数据接收、遥测解码、自动判读和序列任务系统。
 
-**当前版本：V1.0.18** · Windows 10 · 浏览器内网访问 · 精简历史库
+**当前版本：V1.0.19** · Windows 10 · 浏览器内网访问 · 精简历史库
 
-[下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v1.0.18/DMS-v0.10.26-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
+[下载最新版本](https://github.com/gvidado/DMS/releases/latest) · [版本记录](CHANGELOG.md) · [使用说明书](https://github.com/gvidado/DMS/releases/download/v1.0.19/DMS-v0.10.26-user-manual.docx) · [问题反馈](https://github.com/gvidado/DMS/issues)
 
 ## 系统解决什么问题
 
@@ -56,7 +56,7 @@ EndResultRegion
 - **序列执行**主动发送指令；**序列判读**监视指令并检查参数。
 - 标准七列Excel配置，也可将十一列表转换成七列表，并匹配库内指令代号。
 - 支持空关键字串行、`TEXT`、`PAR/CHANGE`并行、`HOLD`持续检查、`PLUSE`人工暂停和`CALL`。
-- 支持相对时间、`T0:n`、`F:n`、从指定行开始、T0/F0预置及超时诊断。
+- 支持相对时间、独立标志 `T0:n`、`T1:n` 等、`F:n`、从指定行开始、T0/F0 预置及超时诊断。
 - 每次启动形成独立任务和网页内运行标签，允许多个任务并行运行。
 - 序列条件支持跨参数运算、与/或/非及数学函数，例如 `abs(TME.A1-TMB.B2)<0.5`。用 `.pre1` 至 `.pre9` 引用同一参数往前第 1 至 9 条有效样本。
 
@@ -66,7 +66,7 @@ EndResultRegion
 
 ### 指令与异常处理
 
-指令支持完整UDP及数据内容区预览、可编辑编号名称、多目的地址、固定源/目的端口及可排布按钮面板。当前EB90封装仅功能ID `0x00AA` 使用两字节接口类型，其余使用四字节，均为小端。
+指令支持完整UDP及数据内容区预览、可编辑编号名称、多目的地址、固定源/目的端口、可选组播 224.10.2.24:31100 及可排布按钮面板。当前EB90封装仅功能ID `0x00AA` 使用两字节接口类型，其余使用四字节，均为小端。
 
 常态化、序列和SPP接收异常集中查看，支持单条或批量填写原因后解除，并保留记录。常态化结果按天总结，序列结果按次存档，支持检索及CSV导出。
 
@@ -76,8 +76,8 @@ EndResultRegion
 
 | 文件 | 用途 |
 | --- | --- |
-| `DMS-v1.0.18-windows-offline.zip` | 新部署，内含空配置和默认监听设置 |
-| `DMS-v1.0.18-windows-upgrade.zip` | 更新现有部署，保留现场config、data和logs |
+| `DMS-v1.0.19-windows-offline.zip` | 新部署，内含空配置和默认监听设置 |
+| `DMS-v1.0.19-windows-upgrade.zip` | 更新现有部署，保留现场config、data和logs |
 | `DMS-v0.10.26-user-manual.docx` | 完整使用说明，适用V0.10.26；后续变化见对应版本说明 |
 | `SHA256SUMS.txt` | 发布附件的SHA-256校验值 |
 
@@ -88,7 +88,7 @@ EndResultRegion
 
 干净包默认组播 `224.10.2.24`、UDP目的端口 `30008`、来源白名单 `192.168.1.111` 至 `.113`。遥测、SPP、规则、指令库和序列均为空，无预置账号和试验数据。
 
-程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。精简历史使用 PostgreSQL，可复用原有数据库、账号和连接配置。部署与启用步骤见[版本说明](说明/V1.0.18更新说明.md)。
+程序使用.NET Framework 4.x。发送抓包监视等功能需要在目标机器安装Npcap；它不随本仓库重新分发。运行已发布的软件无需安装 Node.js、Python 或 Excel。精简历史使用 PostgreSQL，可复用原有数据库、账号和连接配置。部署与启用步骤见[版本说明](说明/V1.0.19更新说明.md)。
 
 升级前停止旧程序，将升级包覆盖到原目录，保留 `config`、`data` 和 `logs`，重新启动并按 `Ctrl+F5` 刷新网页。
 

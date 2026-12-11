@@ -35,25 +35,31 @@ namespace TelemetryMonitor
                 foreach(var definition in definitions)foreach(var row in definition.Rows)
                 {
                     if(String.Equals((row.Keyword??"").Trim(),"CALL",StringComparison.OrdinalIgnoreCase))continue;
-                    var misplaced=new[]{"Keyword","Command","Condition","Expected","Timeout"}.Where(field=>String.Equals(((string)typeof(SequenceRow).GetField(field).GetValue(row)??"").Trim(),"T0",StringComparison.OrdinalIgnoreCase)).ToArray();
+                    var misplaced=new[]{"Keyword","Command","Condition","Expected","Timeout"}
+                        .Select(name=>typeof(SequenceRow).GetField(name))
+                        .Select(field=>new{Field=field,Mark=((string)field.GetValue(row)??"").Trim().ToUpperInvariant()})
+                        .Where(item=>IsSequenceMark(item.Mark)&&(item.Field.Name!="Command"||!commandCodes.Contains(item.Mark))).ToArray();
                     if(misplaced.Length>0)
                     {
                         string previousMark=row.Mark??"",previousKeyword=row.Keyword;
-                        bool conflict=!String.IsNullOrWhiteSpace(previousMark) && !previousMark.Trim().Equals("T0",StringComparison.OrdinalIgnoreCase);
+                        string mark=misplaced[0].Mark;
+                        bool conflict=misplaced.Any(item=>item.Mark!=mark)||
+                            (!String.IsNullOrWhiteSpace(previousMark)&&!previousMark.Trim().Equals(mark,StringComparison.OrdinalIgnoreCase));
                         if(!conflict)
                         {
-                            row.Mark="T0";if(row.CellErrors!=null)row.CellErrors.Remove("Mark");
-                            foreach(string field in misplaced){typeof(SequenceRow).GetField(field).SetValue(row,"");if(row.CellErrors!=null)row.CellErrors.Remove(field);}
+                            row.Mark=mark;if(row.CellErrors!=null)row.CellErrors.Remove("Mark");
+                            foreach(var item in misplaced){item.Field.SetValue(row,"");if(row.CellErrors!=null)row.CellErrors.Remove(item.Field.Name);}
                             if(String.IsNullOrWhiteSpace(row.Keyword) && String.IsNullOrWhiteSpace(row.Command) && String.IsNullOrWhiteSpace(row.Condition))row.Keyword="TEXT";
                         }
-                        report.Add(new SequenceConversionEntry{sheet=definition.Sheet,row=row.Row,before=row.Command,after=row.Command,keywordBefore=previousKeyword,keywordAfter=row.Keyword,markBefore=previousMark,markAfter=row.Mark,status=conflict?"T0位置冲突":"已移至标志列",reason=conflict?"标志列已有其他内容，未覆盖；请在预览中修改后重新检测":"独立T0已写入标志列并清除原位置；无指令和判据的空关键字行设为TEXT，运行到达时建立T0"});
+                        report.Add(new SequenceConversionEntry{sheet=definition.Sheet,row=row.Row,before=row.Command,after=row.Command,keywordBefore=previousKeyword,keywordAfter=row.Keyword,markBefore=previousMark,markAfter=row.Mark,status=conflict?mark+"位置冲突":"已移至标志列",reason=conflict?"同一行存在冲突的标志内容，请在预览中核对":"独立"+mark+"已移至标志列；无指令和判据的空关键字行设为TEXT"});
                         if(conflict)continue;
                     }
                     string before=(row.Command??"").Trim(),keywordBefore=row.Keyword;
                     string keyword=(row.Keyword??"").Trim().ToUpperInvariant();
                     bool pause=keyword=="PLUSE"||keyword=="PAUSE";
                     bool control=new[]{"PAR","CHANGE","HOLD"}.Contains(keyword);
-                    bool parameter=Regex.IsMatch(before,@"^(TM|TME|TMB|this)\.",RegexOptions.IgnoreCase)
+                    bool parameter=(definition.Mode=="judge"&&SequenceParameterCode.IsMatch(before))||
+                        Regex.IsMatch(before,@"^(TM|TME|TMB|this)\.",RegexOptions.IgnoreCase)
                         || (before.Length==0&&!String.IsNullOrWhiteSpace(row.Condition));
                     var commandCandidates=parameter?new List<string>():match(before);
                     var descriptionCandidates=match(row.Description??"")

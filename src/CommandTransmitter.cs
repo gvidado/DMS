@@ -10,9 +10,11 @@ using System.Text;
 namespace TelemetryMonitor
 {
     public sealed class CommandSendRoute
-    {public string DestinationIP="";public int SourcePort,DestinationPort;}
+    {public string DestinationIP="";public int SourcePort,DestinationPort;public bool UseMulticast;}
     public sealed class CommandSendConfiguration
     {
+        internal const string MulticastAddress="224.10.2.24";
+        internal const int MulticastPort=31100;
         public string SourceIP="";
         public List<CommandSendRoute> Routes=new List<CommandSendRoute>{
             new CommandSendRoute{DestinationIP="192.168.1.111",SourcePort=53333,DestinationPort=31000},
@@ -26,7 +28,7 @@ namespace TelemetryMonitor
         internal void Validate()
         {
             SourceIP=IPv4(SourceIP);if(Routes==null || Routes.Count<1 || Routes.Count>64 || Routes.Any(r=>r==null))throw new ArgumentException("请配置1～64个目的IP的发送端口");
-            foreach(var route in Routes){route.DestinationIP=IPv4(route.DestinationIP);if(route.SourcePort<1 || route.SourcePort>65535 || route.DestinationPort<1 || route.DestinationPort>65535)throw new ArgumentException("发送和接收端口须在1～65535之间");}
+            foreach(var route in Routes){route.DestinationIP=route.DestinationIP==MulticastAddress?MulticastAddress:IPv4(route.DestinationIP);if(route.DestinationIP==MulticastAddress){route.UseMulticast=true;route.DestinationPort=MulticastPort;}if(route.SourcePort<1 || route.SourcePort>65535 || route.DestinationPort<1 || route.DestinationPort>65535)throw new ArgumentException("发送和接收端口须在1～65535之间");}
             if(Routes.Select(r=>r.DestinationIP).Distinct().Count()!=Routes.Count)throw new ArgumentException("端口对应表的目的IP不能重复");
         }
     }
@@ -86,6 +88,33 @@ namespace TelemetryMonitor
             if(value==null)throw new ArgumentException("缺少指令发送配置");value=Clone(value);value.Validate();
             lock(gate){if(expected!=revision)throw new InvalidOperationException("发送配置已变化，请重新载入后保存");JsonFile.Save(path,value);configuration=value;revision=Guid.NewGuid().ToString("N");error="";plans.Clear();}
         }
+        internal static CommandSendRoute[] ResolveRoutes(CommandSendConfiguration settings,IEnumerable<string> targets)
+        {
+            var resolved=new List<CommandSendRoute>();
+            foreach(string target in targets)
+            {
+                var route=settings.Routes.FirstOrDefault(r=>r.DestinationIP==target);
+                if(route==null)throw new ArgumentException("目的IP "+target+"尚未配置发送/接收端口，请先到指令配置添加");
+                bool multicast=route.UseMulticast||route.DestinationIP==CommandSendConfiguration.MulticastAddress;
+                string destination=multicast?CommandSendConfiguration.MulticastAddress:target;
+                int port=multicast?CommandSendConfiguration.MulticastPort:route.DestinationPort;
+                var existing=resolved.FirstOrDefault(r=>r.DestinationIP==destination&&r.DestinationPort==port);
+                if(existing!=null)
+                {
+                    if(existing.SourcePort!=route.SourcePort)throw new ArgumentException("同一次发送的组播目标重复，但本机发送端口不同，请统一相关路由的发送端口或只选一个目标");
+                    continue;
+                }
+                resolved.Add(new CommandSendRoute{DestinationIP=destination,DestinationPort=port,SourcePort=route.SourcePort,UseMulticast=multicast});
+            }
+            return resolved.ToArray();
+        }
+
+        internal static void ConfigureMulticast(Socket socket,IPAddress source)
+        {
+            socket.SetSocketOption(SocketOptionLevel.IP,SocketOptionName.MulticastInterface,source.GetAddressBytes());
+            socket.SetSocketOption(SocketOptionLevel.IP,SocketOptionName.MulticastTimeToLive,1);
+        }
+
         private static string LocalError(string address)
         {
             IPAddress ip=IPAddress.Parse(address);if(IPAddress.IsLoopback(ip))return "";
@@ -99,19 +128,20 @@ namespace TelemetryMonitor
             {
                 if(error.Length>0)throw new InvalidOperationException(error);string issue=LocalError(configuration.SourceIP);if(issue.Length>0)throw new ArgumentException(issue);
                 var definition=commands.ReadForSending(step.CommandNumber,step.SendCode,null,step.AllDestinations);
-                foreach(string ip in definition.Destinations)if(!configuration.Routes.Any(r=>r.DestinationIP==ip))throw new ArgumentException("目的IP "+ip+"尚未配置发送端口");
+                ResolveRoutes(configuration,definition.Destinations);
             }
         }
         internal object Preview(string username,long number,string code,string[] selected,bool boundAllDestinations=false)
         {
             lock(gate)
             {
-                if(error.Length>0)throw new InvalidOperationException(error);var command=commands.ReadForSending(number,code,selected,boundAllDestinations);var routes=new List<CommandSendRoute>();
-                foreach(string ip in command.Destinations){var route=configuration.Routes.FirstOrDefault(r=>r.DestinationIP==ip);if(route==null)throw new ArgumentException("目的IP "+ip+"尚未配置发送/接收端口，请先到指令配置添加");routes.Add(new CommandSendRoute{DestinationIP=ip,SourcePort=route.SourcePort,DestinationPort=route.DestinationPort});}
+                if(error.Length>0)throw new InvalidOperationException(error);
+                var command=commands.ReadForSending(number,code,selected,boundAllDestinations);
+                var routes=ResolveRoutes(configuration,command.Destinations);
                 foreach(string key in plans.Where(p=>(DateTime.UtcNow-p.Value.Created).TotalMinutes>2).Select(p=>p.Key).ToArray())plans.Remove(key);
                 foreach(string key in plans.Where(p=>p.Value.Username==username).OrderByDescending(p=>p.Value.Created).Skip(7).Select(p=>p.Key).ToArray())plans.Remove(key);
                 if(plans.Count>=64)throw new InvalidOperationException("当前发送预览较多，请稍后重试");
-                var plan=new CommandSendPlan{Token=Auth.RandomToken(),Username=username,Created=DateTime.UtcNow,ConfigurationRevision=revision,SourceIP=configuration.SourceIP,Command=command,Routes=routes.ToArray()};plans.Add(plan.Token,plan);
+                var plan=new CommandSendPlan{Token=Auth.RandomToken(),Username=username,Created=DateTime.UtcNow,ConfigurationRevision=revision,SourceIP=configuration.SourceIP,Command=command,Routes=routes};plans.Add(plan.Token,plan);
                 byte[] content=CommandEnvelope.DataContent(command.Payload);
                 int offset=CommandEnvelope.DataOffset(command.Payload);string issue=LocalError(plan.SourceIP);return new{token=plan.Token,number=command.Number,code=command.Code,name=command.Name,length=command.Payload.Length,hex=command.Hex,dataContentRecognized=content!=null,dataContentStart=content==null?0:offset+1,interfaceTypeBytes=offset<0?0:offset-22,dataContentLength=content==null?0:content.Length,dataContentHex=content==null?"":BitConverter.ToString(content).Replace('-',' '),sourceIP=plan.SourceIP,routes=plan.Routes,canSend=issue.Length==0,error=issue};
             }
@@ -135,7 +165,23 @@ namespace TelemetryMonitor
                 {
                     // Bind every required source port before sending any destination. A busy
                     // port cannot cause a predictable, half-sent broadcast.
-                    try{foreach(var route in plan.Routes)if(!sockets.ContainsKey(route.SourcePort)){preparingPort=route.SourcePort;var client=new UdpClient(AddressFamily.InterNetwork);try{client.ExclusiveAddressUse=true;client.Client.SendTimeout=2000;client.Client.Bind(new IPEndPoint(IPAddress.Parse(plan.SourceIP),route.SourcePort));sockets.Add(route.SourcePort,client);}catch{client.Close();throw;}}}
+                    try
+                    {
+                        var source=IPAddress.Parse(plan.SourceIP);
+                        foreach(var port in plan.Routes.GroupBy(route=>route.SourcePort))
+                        {
+                            preparingPort=port.Key;
+                            var client=new UdpClient(AddressFamily.InterNetwork);
+                            try
+                            {
+                                client.ExclusiveAddressUse=true;client.Client.SendTimeout=2000;
+                                client.Client.Bind(new IPEndPoint(source,port.Key));
+                                if(port.Any(route=>route.UseMulticast))ConfigureMulticast(client.Client,source);
+                                sockets.Add(port.Key,client);
+                            }
+                            catch{client.Close();throw;}
+                        }
+                    }
                     catch(Exception ex){preparationError=SocketMessage(ex,plan.SourceIP,preparingPort);}
                     foreach(var route in plan.Routes)
                     {

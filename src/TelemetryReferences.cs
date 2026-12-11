@@ -21,7 +21,7 @@ namespace TelemetryMonitor
         public static string Name(string code,string space)
         {return String.IsNullOrEmpty(space)?Name(code):space+"."+CodeOf(code);}
         public static string NamespaceFor(int source)
-        {return source<0?"":source==0x0202||source==0x0422?"TMB":"TME";}
+        {return source<0?"":source==0x0202||source==0x0422||source==0x1202||source==0x1422?"TMB":"TME";}
 
         public static List<ImportIssue> Issues(IEnumerable<Parameter> parameters)
         {

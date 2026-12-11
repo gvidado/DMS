@@ -43,7 +43,8 @@ namespace TelemetryMonitor
         public SequenceDefinition NextDefinition;public List<SequenceStep> NextSteps;
         public SequencePredicate Predicate;
         public double Timeout,Delay;
-        public bool Absolute,FromStart,Hold,Inside,AllDestinations,LaunchJudgment;
+        public string TimeAnchor="";
+        public bool FromStart,Hold,Inside,AllDestinations,LaunchJudgment,IgnoredJudgment;
         public int Pair=-1;
         public long CommandNumber;
         public string Code="",SendCode="",CommandName="",CommandSignature="",Mode="";
