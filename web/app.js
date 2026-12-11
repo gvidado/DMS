@@ -90,6 +90,10 @@ async function initialize() {
   $('startup-message').textContent='正在载入，请稍候…';$('startup-error').classList.add('hidden');$('startup-retry').classList.add('hidden');$('startup-retry').disabled=true;
   try {
     const info = await api('auth/me');
+    const version=info.version?'v'+info.version:'';
+    document.querySelector('.sidebar-bottom p span').textContent=version?'VERSION '+info.version:'';
+    document.querySelector('.story-bottom').textContent=['数据监听、常态化判读与序列任务',version].filter(Boolean).join(' / ');
+    document.querySelector('.page-footer>span').textContent=['数据判读系统',version].filter(Boolean).join(' · ');
     app.setup = info.setupRequired;
     if (app.setup) {
       $('login-title').textContent = '创建管理员'; $('login-description').textContent = info.local ? '首次使用，在服务器本机设置管理员账号。' : '请先在服务器本机浏览器完成管理员初始化。';

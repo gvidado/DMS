@@ -127,7 +127,7 @@ namespace TelemetryMonitor
                 string token = req.Cookies["tm_session"] == null ? null : req.Cookies["tm_session"].Value;
                 Session session = auth.Find(token);
                 if (path == "/api/auth/me" && req.HttpMethod == "GET")
-                { Json(res, new { setupRequired = auth.SetupRequired, local = req.IsLocal, user = session == null ? null : auth.PublicUser(session) }, 200); return; }
+                { Json(res, new { setupRequired = auth.SetupRequired, local = req.IsLocal, version = Program.Version, user = session == null ? null : auth.PublicUser(session) }, 200); return; }
                 if (req.HttpMethod == "POST")
                 {
                     string origin = req.Headers["Origin"];

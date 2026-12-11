@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 
@@ -7,6 +8,13 @@ namespace TelemetryMonitor
 {
     public static class Program
     {
+        internal static readonly string Version=ReadVersion();
+        private static string ReadVersion()
+        {
+            var assembly=typeof(Program).Assembly;
+            var info=(AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(assembly,typeof(AssemblyInformationalVersionAttribute));
+            return info==null?assembly.GetName().Version.ToString():info.InformationalVersion;
+        }
         public static int Main(string[] args)
         {
             // Keep the active console code page on legacy Windows consoles.
@@ -42,7 +50,7 @@ namespace TelemetryMonitor
                 {
                     server.Start();
                     int effectivePort = port > 0 ? port : JsonFile.Load<Settings>(Path.Combine(root, "config", "server.json")).WebPort;
-                    Console.WriteLine("Telemetry Monitor server v1.0.22");
+                    Console.WriteLine("Telemetry Monitor server v"+Version);
                     Console.WriteLine("Local browser: http://localhost:" + effectivePort);
                     Console.WriteLine(local ? "Access: local preview only." : "LAN browser: http://<SERVER-IP>:" + effectivePort);
                     Console.WriteLine("On first use, open the local browser to create an administrator account.");

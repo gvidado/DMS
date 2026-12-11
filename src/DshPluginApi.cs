@@ -1,6 +1,5 @@
 using System;
 using System.Net;
-using System.Reflection;
 
 namespace TelemetryMonitor
 {
@@ -17,14 +16,11 @@ namespace TelemetryMonitor
             }
             if (path == "/api/plugin/v1/info")
             {
-                Assembly assembly = Assembly.GetExecutingAssembly();
-                AssemblyInformationalVersionAttribute info = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(assembly, typeof(AssemblyInformationalVersionAttribute));
-                string version = info == null ? assembly.GetName().Version.ToString() : info.InformationalVersion;
                 string origin = ctx.Request.Url.GetLeftPart(UriPartial.Authority);
                 Json(ctx.Response, new
                 {
                     apiVersion = "1.0",
-                    systemVersion = version,
+                    systemVersion = Program.Version,
                     product = "数据判读系统",
                     consoleUrl = origin + "/",
                     serverTime = BeijingTime.Format(DateTime.UtcNow),

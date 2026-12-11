@@ -62,6 +62,26 @@ namespace TelemetryMonitor
                     String.Join("；", preview.Addition.Errors.Concat(preview.Addition.Conflicts.Take(5))));
             return preview.AddConfiguration;
         }
+        private static DecoderConfiguration CheckSppNamespaceChoices(ImportPreview preview, DecoderConfiguration configuration, Dictionary<string,object> request)
+        {
+            object value;
+            if(!request.TryGetValue("namespaceOverrides",out value))return configuration;
+            var choices=value as Dictionary<string,object>;
+            if(choices==null||preview.SppPacketIds==null||choices.Count>preview.SppPacketIds.Count)
+                throw new ArgumentException("数据流分类只能用于本次SPP批量预览中的包");
+            if(choices.Count==0)return configuration;
+            foreach(var choice in choices)
+                if(!preview.SppPacketIds.Contains(choice.Key)||!(choice.Value is string))
+                    throw new ArgumentException("数据流分类选择无效，请重新预览本次SPP工作簿");
+            var updated=configuration.Copy();
+            foreach(var packet in updated.Packets)
+            {
+                object selected;
+                if(choices.TryGetValue(packet.Id,out selected))
+                    packet.TelemetryNamespaceOverride=PacketDefinition.NormalizeNamespaceOverride((string)selected);
+            }
+            return updated;
+        }
         private bool HandleDecoder(HttpListenerContext ctx, Session session)
         {
             string path = ctx.Request.Url.AbsolutePath, method = ctx.Request.HttpMethod;
@@ -86,6 +106,7 @@ namespace TelemetryMonitor
                 if (batch.Errors.Count > 0)
                 { Json(ctx.Response, new { error = "SPP工作簿有" + batch.Errors.Count + "张表读取失败，请修正后重新读取；本次未导入任何包", errors = batch.Errors }, 400); return true; }
                 var rows = new List<object>();
+                var packetIds = new HashSet<string>();
                 foreach (SppWorkbookPreview sheet in batch.Packets)
                 {
                     PacketDefinition existing = candidate.Packets.FirstOrDefault(packet => packet.SppSourceFile == filename && packet.SppSourceSheet == sheet.Sheet);
@@ -104,7 +125,9 @@ namespace TelemetryMonitor
                     if (existing == null || existing.SecondaryHeader != p.SecondaryHeader)
                     { p.PayloadOffset = p.SecondaryHeader == 1 ? 16 : 6; }
                     p.Enabled = false; p.MappingConfirmed = false; p.MonitorRaw = false;
-                    rows.Add(new { sheet = sheet, packetId = p.Id, action = existing == null ? "新增" : "更新", name = p.Name, groups = p.Groups });
+                    packetIds.Add(p.Id);
+                    rows.Add(new {sheet,packetId=p.Id,action=existing==null?"新增":"更新",name=p.Name,groups=p.Groups,
+                        outerSourceId=p.OuterSourceId,automaticNamespace=TelemetryReferences.NamespaceFor(p.OuterSourceId),namespaceOverride=p.TelemetryNamespaceOverride});
                 }
                 candidate.Validate();
                 var warnings = new List<string>();
@@ -119,7 +142,7 @@ namespace TelemetryMonitor
                 {
                     foreach (string key in previews.Where(p => (p.Value.Username == session.Username && p.Value.Created <= requestedAt) || (DateTime.UtcNow - p.Value.Created).TotalMinutes > 10).Select(p => p.Key).ToList()) previews.Remove(key);
                     if (previews.Count >= 16) throw new InvalidOperationException("当前导入预览较多，请稍后重试");
-                    var preview = new ImportPreview { Token = Auth.RandomToken(), Username = session.Username, Created = DateTime.UtcNow, Revision = candidate.Revision, Configuration = candidate };
+                    var preview = new ImportPreview { Token = Auth.RandomToken(), Username = session.Username, Created = DateTime.UtcNow, Revision = candidate.Revision, Configuration = candidate, SppPacketIds=packetIds };
                     previews[preview.Token] = preview;
                     Json(ctx.Response, new { token = preview.Token, revision = preview.Revision, sourceFile = filename, rows = rows, warnings = warnings }, 200);
                 }
@@ -170,6 +193,17 @@ namespace TelemetryMonitor
             }
             if (path == "/api/decoders/preview/export" && method == "GET")
             { lock (commandGate) Download(ctx.Response, PreviewConfiguration(Preview(Query(ctx.Request, "token"), session), Query(ctx.Request, "mode"))); return true; }
+            if (path == "/api/decoders/spp/batch/export" && method == "POST")
+            {
+                var body=Body(ctx.Request);
+                lock(commandGate)
+                {
+                    var preview=Preview(Text(body,"token"),session);
+                    if(preview.SppPacketIds==null)throw new ArgumentException("请先读取SPP工作簿");
+                    Download(ctx.Response,CheckSppNamespaceChoices(preview,preview.Configuration,body));
+                }
+                return true;
+            }
             if (path == "/api/decoders/preview/cancel" && method == "POST")
             {
                 var body = Body(ctx.Request); string token = Text(body, "token");
@@ -187,7 +221,8 @@ namespace TelemetryMonitor
                 {
                     ImportPreview preview = Preview(Text(body, "token"), session);
                     if (Text(body, "revision") != preview.Revision) throw new InvalidOperationException("导入预览版本不匹配，请重新预览");
-                    monitor.ApplyDecoder(PreviewConfiguration(preview, Text(body, "mode")), preview.Revision); previews.Remove(preview.Token);
+                    var configuration=PreviewConfiguration(preview,Text(body,"mode"));
+                    monitor.ApplyDecoder(CheckSppNamespaceChoices(preview,configuration,body),preview.Revision);previews.Remove(preview.Token);
                 }
                 monitor.Note("info", "Excel/JSON参数或SPP包配置导入人：" + auth.User(session).DisplayName);
                 Json(ctx.Response, new { ok = true, revision = monitor.DecoderRevision }, 200); return true;
@@ -208,7 +243,14 @@ namespace TelemetryMonitor
                         PacketDefinition packet = JsonFile.Decode<PacketDefinition>(JsonFile.Encode(value));
                         if (packet == null) throw new ArgumentException("SPP包定义为空");
                         id = packet.Id; int index = candidate.Packets.FindIndex(p => p.Id == id);
-                        if (index < 0) candidate.Packets.Add(packet); else candidate.Packets[index] = packet;
+                        if(index<0)candidate.Packets.Add(packet);
+                        else
+                        {
+                            var fields=value as Dictionary<string,object>;
+                            if(fields!=null&&!fields.Keys.Contains("TelemetryNamespaceOverride",StringComparer.OrdinalIgnoreCase))
+                                packet.TelemetryNamespaceOverride=candidate.Packets[index].TelemetryNamespaceOverride;
+                            candidate.Packets[index]=packet;
+                        }
                     }
                     monitor.ApplyDecoder(candidate, Text(body, "revision"));
                     monitor.Note("info", "SPP包定义已更新：" + id + "；操作员：" + auth.User(session).DisplayName);

@@ -1,8 +1,5 @@
 'use strict';
 window.DecoderUI = (() => {
-  document.querySelector('.sidebar-bottom p span').textContent = 'VERSION 0.10.26';
-  document.querySelector('.story-bottom').textContent = '数据监听、常态化判读与序列任务 / v0.10.26';
-  document.querySelector('.page-footer>span').textContent = '数据判读系统 · 参数监视与序列任务 v0.10.26';
   const state = { configuration: null, revision: '', preview: null, trial: null, loading: false, saving: false, running: false, loadSequence: 0, editRevision: '', sppLoading: false, sppSequence: 0, batchPreview: null, batchSequence: 0, batchLoading: false, editPacket: null, importLoading: false, importSequence: 0 };
   const appendButton = element('button', 'button primary', '添加到现有参数表'); appendButton.id = 'append-preview';
   $('apply-preview').after(appendButton);
@@ -39,6 +36,8 @@ window.DecoderUI = (() => {
     document.querySelectorAll('.packet-edit, .packet-delete, .parameter-edit').forEach(button => button.disabled = locked);
     if($('parameter-edit-save'))$('parameter-edit-save').disabled=locked || parameterLoading;
     if ($('spp-batch-apply')) $('spp-batch-apply').disabled = locked || !state.batchPreview;
+    if ($('spp-batch-download')) $('spp-batch-download').disabled = locked || !state.batchPreview;
+    $('spp-batch-rows')?.querySelectorAll('select').forEach(select => select.disabled = locked);
     if ($('spp-batch-cancel')) $('spp-batch-cancel').disabled = state.saving || !(state.batchLoading || state.batchPreview || $('spp-batch-file').files.length);
     if ($('spp-batch-clear')) $('spp-batch-clear').disabled = state.saving;
     if ($('spp-cancel')) $('spp-cancel').disabled = state.saving || !(state.sppLoading || $('spp-file').files.length);
@@ -154,7 +153,7 @@ window.DecoderUI = (() => {
       text.append(heading, element('p', 'muted small-text', (p.SourceIP || '匹配接收白名单') + ' · ' + (p.Groups.join(' + ') || '未关联参数表')),
         element('p', 'muted small-text mono', 'ID ' + p.Id + ' · SPP偏移 ' + (p.SppOffset === -1 ? '自动' : p.SppOffset) + ' · 用户域 +' + p.PayloadOffset + ' · ' + 'Fletcher-16（固定）'));
       if (p.SppSourceSheet) text.append(element('p', 'muted small-text', '导入来源：' + p.SppSourceFile + ' / ' + p.SppSourceSheet));
-      text.append(element('p', 'muted small-text mono', '数据源 '+(p.OuterSourceId>=0?'0x'+p.OuterSourceId.toString(16).toUpperCase().padStart(4,'0')+' / '+p.TelemetryNamespace:p.MonitorRaw&&!p.Enabled?'/ · 原包仅按APID匹配':'未设置 · 请编辑补齐')+(p.OuterSourceId<0&&p.MonitorRaw&&!p.Enabled?' · 匹配条件：仅APID '+p.Apid:' · 匹配条件：源地址 0x' + p.SourceAddress.toString(16).toUpperCase().padStart(4, '0') + ' · 业务类型 0x' + p.ServiceType.toString(16).toUpperCase().padStart(2, '0') + ' · 业务子类型 0x' + p.ServiceSubtype.toString(16).toUpperCase().padStart(2, '0'))));
+      text.append(element('p', 'muted small-text mono', '数据源 '+(p.OuterSourceId>=0?'0x'+p.OuterSourceId.toString(16).toUpperCase().padStart(4,'0')+' / '+p.TelemetryNamespace+(p.TelemetryNamespaceOverride?'（手动）':'（自动）'):p.MonitorRaw&&!p.Enabled?'/ · 原包仅按APID匹配':'未设置 · 请编辑补齐')+(p.OuterSourceId<0&&p.MonitorRaw&&!p.Enabled?' · 匹配条件：仅APID '+p.Apid:' · 匹配条件：源地址 0x' + p.SourceAddress.toString(16).toUpperCase().padStart(4, '0') + ' · 业务类型 0x' + p.ServiceType.toString(16).toUpperCase().padStart(2, '0') + ' · 业务子类型 0x' + p.ServiceSubtype.toString(16).toUpperCase().padStart(2, '0'))));
       const actions = element('div', 'packet-definition-actions');
       const edit = element('button', 'button small packet-edit', '编辑'); edit.addEventListener('click', () => openPacket(p));
       const remove = element('button', 'text-button packet-delete', '删除'); remove.addEventListener('click', async () => {
@@ -279,20 +278,31 @@ window.DecoderUI = (() => {
   $('apply-preview').addEventListener('click', () => applyImport('replace'));
   appendButton.addEventListener('click', () => applyImport('add'));
   matchingButton.addEventListener('click', () => applyImport('replace-matching'));
-  const sourceRow=element('div','form-section');sourceRow.innerHTML=`<h3>外层数据源</h3><div class="form-grid"><label>UDP载荷前2字节（十六进制）<input id="pkt-outer-source" placeholder="例如0802、0202、1422或/" maxlength="16"><small>六字节外层头：数据源2字节 + 0000 + 长度2字节。只监测原包时可填/，仅按APID匹配；遥测解码必须填写具体数据源。</small></label><label>参数分类<input id="pkt-namespace" readonly value="来源未设置"><small>0202、0422、1202、1422归TMB，其余有效标识归TME。SPP起点为UDP载荷偏移6。</small></label></div><p class="muted small-text">关联参数表并保存后建立TME/TMB变量映射及停用的默认判读规则；解码表中的原参数代号保持不变。</p>`;$('packet-dialog').querySelector('.packet-form-body').prepend(sourceRow);
+  const sourceRow=element('div','form-section');sourceRow.innerHTML=`<h3>外层数据源</h3><div class="form-grid"><label>UDP载荷前2字节（十六进制）<input id="pkt-outer-source" placeholder="例如0802、0202、1422或/" maxlength="16"><small>只监测原包时可填/，仅按APID匹配。遥测解码必须填写具体外层数据源。</small></label><label>参数数据流<select id="pkt-namespace"><option value="">自动</option><option value="TME">TME</option><option value="TMB">TMB</option></select><small id="pkt-namespace-hint"></small></label></div><p class="muted small-text">自动分类将0202、0422、1202、1422归入TMB，其余有效标识归入TME。切换数据流后，请核对显示画面和判读规则中的旧引用。</p>`;$('packet-dialog').querySelector('.packet-form-body').prepend(sourceRow);
   function outerSource(value){const text=String(value??'').trim();if(!text||text==='-1'||text==='/')return -1;const hex=text.replace(/^0x/i,'').replace(/\s/g,'');if(!/^[0-9a-f]{1,4}$/i.test(hex))throw new Error('数据源应为2字节十六进制，例如0202或0x0802；仅监测原包可填/');return parseInt(hex,16);}
   function packetNamespace(source){return [0x0202,0x0422,0x1202,0x1422].includes(source)?"TMB":"TME";}
-  function namespaceHint(){try{const source=outerSource($('pkt-outer-source').value);$('pkt-namespace').value=source<0?($('pkt-outer-source').value.trim()==='/'?'原包监测：仅按APID匹配':'来源未设置'):packetNamespace(source)+' / 0x'+source.toString(16).toUpperCase().padStart(4,'0');}catch{$('pkt-namespace').value='数据源格式无效';}}
+  function namespaceHint(){
+    const input=$('pkt-outer-source'),select=$('pkt-namespace');
+    let automatic='',message='';
+    try{
+      const source=outerSource(input.value);
+      if(source>=0){automatic=packetNamespace(source);message='参数将使用 '+(select.value||automatic)+' 前缀。';}
+      else message=input.value.trim()==='/'?'原包监测仅按APID匹配。':'填写外层来源后建立参数数据流。';
+    }catch{message='请填写有效的十六进制数据源。';}
+    select.options[0].textContent=automatic?'自动（'+automatic+'）':'自动';
+    setText('pkt-namespace-hint',message);
+  }
   $('pkt-outer-source').addEventListener('input',namespaceHint);
-  const scalar = { Name: 'pkt-name', Id: 'pkt-id', SourceIP: 'pkt-source', OuterSourceId: 'pkt-outer-source', Apid: 'pkt-apid', Version: 'pkt-version', PacketType: 'pkt-type', SecondaryHeader: 'pkt-secondary', SequenceFlags: 'pkt-seqflags', ExpectedLengthField: 'pkt-lengthfield', ExpectedDatagramLength: 'pkt-datagram', SppOffset: 'pkt-sppoffset', PayloadOffset: 'pkt-payload', PusVersion: 'pkt-pusversion', PusFlags: 'pkt-pusflags', ServiceType: 'pkt-service', ServiceSubtype: 'pkt-subtype', PacketCounter: 'pkt-counter', DestinationApid: 'pkt-destapid', SourceAddress: 'pkt-sourceaddress', DestinationAddress: 'pkt-destaddress', ByteOrder: 'pkt-byteorder', BitOrder: 'pkt-bitorder', CrossByteOrder: 'pkt-crossorder' };
+  $('pkt-namespace').addEventListener('change',namespaceHint);
+  const scalar = { Name: 'pkt-name', Id: 'pkt-id', SourceIP: 'pkt-source', OuterSourceId: 'pkt-outer-source', TelemetryNamespaceOverride: 'pkt-namespace', Apid: 'pkt-apid', Version: 'pkt-version', PacketType: 'pkt-type', SecondaryHeader: 'pkt-secondary', SequenceFlags: 'pkt-seqflags', ExpectedLengthField: 'pkt-lengthfield', ExpectedDatagramLength: 'pkt-datagram', SppOffset: 'pkt-sppoffset', PayloadOffset: 'pkt-payload', PusVersion: 'pkt-pusversion', PusFlags: 'pkt-pusflags', ServiceType: 'pkt-service', ServiceSubtype: 'pkt-subtype', PacketCounter: 'pkt-counter', DestinationApid: 'pkt-destapid', SourceAddress: 'pkt-sourceaddress', DestinationAddress: 'pkt-destaddress', ByteOrder: 'pkt-byteorder', BitOrder: 'pkt-bitorder', CrossByteOrder: 'pkt-crossorder' };
   const rawOption=element('div','form-section');rawOption.innerHTML='<h3>原包监测</h3><label class="check-label"><input id="pkt-monitor-raw" type="checkbox">监测原包（独立于遥测解码）</label><p class="muted small-text">无需关联参数表或启用解码。外层数据源填/时，仅按APID匹配，不检查外层标识、源地址、业务类型与子类型；仍记录实际长度和Fletcher校验结果。自动SPP偏移为6，也可明确填写偏移。随开始监听或文件演示接收，按本包单独保留最近200条SPP源码；重复帧和校验异常包也留存。可在“数据显示 → SPP原包监视”按包筛选、查看并导出CSV，关闭程序后清空。</p>';$('packet-form-error').before(rawOption);
   const boolean = { Enabled: 'pkt-enabled', MonitorRaw: 'pkt-monitor-raw', StrictLength: 'pkt-strict' };
   function packetEnableHint(text=''){setText('pkt-enable-note',text);$('pkt-enable-note').classList.toggle('hidden',!text);}
   $('pkt-enabled').addEventListener('change',()=>packetEnableHint());
-  const textFields = new Set(['Name', 'Id', 'SourceIP', 'ByteOrder', 'BitOrder', 'CrossByteOrder']);
+  const textFields = new Set(['Name', 'Id', 'SourceIP', 'TelemetryNamespaceOverride', 'ByteOrder', 'BitOrder', 'CrossByteOrder']);
   const batchPanel = element('section', 'panel spp-batch-panel'); batchPanel.id = 'spp-batch-panel';
   const batchHeading = element('div', 'panel-heading'), batchHeadingText = element('div');
-  batchHeadingText.append(element('h2', '', '批量读取SPP Excel · 一个Sheet一个包'), element('p', '', '从第1张表开始逐表读取；Sheet名称作为新包名称，每包显示外层数据源、TME/TMB分类及16位SPP包标识。')); batchHeading.append(batchHeadingText);
+  batchHeadingText.append(element('h2', '', '批量读取SPP Excel · 一个Sheet一个包'), element('p', '', '预览中可逐包选择自动、TME 或 TMB。')); batchHeading.append(batchHeadingText);
   const batchBody = element('div', 'section-pad'), batchLine = element('div', 'upload-line');
   const batchLabel = element('label', 'file-field', '选择包含多个SPP包的Excel');
   const batchFile = element('input'); batchFile.id = 'spp-batch-file'; batchFile.type = 'file'; batchFile.accept = '.xlsx'; batchLabel.append(batchFile);
@@ -306,7 +316,7 @@ window.DecoderUI = (() => {
   const batchSummary = element('div', 'import-summary'); batchSummary.id = 'spp-batch-summary';
   const batchWrap = element('div', 'table-scroll short-table'), batchTable = element('table', 'data-table');
   const batchHead = element('thead'), batchHeadRow = element('tr');
-  for (const title of ['Sheet / 操作', '外层数据源 / 分类', 'APID', '主导头前16位', '包数据长度（参考）', '业务类型 / 子类型', '源地址 / 目的地址']) batchHeadRow.append(element('th', '', title));
+  for (const title of ['Sheet / 操作', '外层数据源', '参数数据流', 'APID', '主导头前16位', '包数据长度（参考）', '业务类型 / 子类型', '源地址 / 目的地址']) batchHeadRow.append(element('th', '', title));
   batchHead.append(batchHeadRow); const batchRows = element('tbody'); batchRows.id = 'spp-batch-rows'; batchTable.append(batchHead, batchRows); batchWrap.append(batchTable);
   const batchWarnings = element('div', 'import-issues'); batchWarnings.id = 'spp-batch-warnings';
   const batchDetails = element('div'); batchDetails.id = 'spp-batch-details';
@@ -340,7 +350,14 @@ window.DecoderUI = (() => {
       const rows = document.createDocumentFragment(), details = document.createDocumentFragment();
       for (const item of data.rows) {
         const sheet = item.sheet, f = sheet.Fields, row = element('tr');
-        td(row, sheet.Sheet + ' / ' + item.action); td(row, f.OuterSourceId>=0?'0x'+f.OuterSourceId.toString(16).toUpperCase().padStart(4,'0')+' / '+packetNamespace(f.OuterSourceId):sheet.OuterSourceUnrestricted?'/ · 仅APID原包监测':'Excel未提供，需核对现有设置'); td(row, f.Apid + ' / 0x' + f.Apid.toString(16).toUpperCase(), 'mono');
+        td(row, sheet.Sheet + ' / ' + item.action);
+        const outer=item.outerSourceId>=0?'0x'+item.outerSourceId.toString(16).toUpperCase().padStart(4,'0'):sheet.OuterSourceUnrestricted?'/ · 仅APID原包监测':'未设置';
+        td(row, outer, 'mono');
+        const select=element('select');select.dataset.packetId=item.packetId;select.dataset.initial=item.namespaceOverride||'';
+        select.setAttribute('aria-label',sheet.Sheet+'的参数数据流');
+        select.append(new Option(item.automaticNamespace?'自动（'+item.automaticNamespace+'）':'自动',''),new Option('TME','TME'),new Option('TMB','TMB'));
+        select.value=select.dataset.initial;td(row).append(select);
+        td(row, f.Apid + ' / 0x' + f.Apid.toString(16).toUpperCase(), 'mono');
         const head = td(row, sheet.IdentifierHex, 'mono'); head.append(element('div', 'small-text', sheet.IdentifierBits));
         td(row, f.ExpectedLengthField + '（SPP ' + (f.ExpectedLengthField + 7) + '字节）');
         td(row, '0x' + f.ServiceType.toString(16).toUpperCase() + ' / 0x' + f.ServiceSubtype.toString(16).toUpperCase(), 'mono');
@@ -355,13 +372,26 @@ window.DecoderUI = (() => {
     } catch (e) { if (sequence === state.batchSequence) batchError.textContent = e.message; }
     finally { if (sequence === state.batchSequence) { state.batchLoading = false; batchRead.disabled = false; setRunning(state.running); } }
   });
-  batchDownload.addEventListener('click', () => {
-    if (!state.batchPreview) return; const anchor = element('a'); anchor.href = '/api/decoders/preview/export?token=' + encodeURIComponent(state.batchPreview.token); anchor.download = 'telemetry-decoder.json'; document.body.append(anchor); anchor.click(); anchor.remove();
+  function batchNamespaceChoices(){
+    return Object.fromEntries([...batchRows.querySelectorAll('select')].filter(select=>select.value!==select.dataset.initial)
+      .map(select=>[select.dataset.packetId,select.value]));
+  }
+  batchDownload.addEventListener('click', async () => {
+    if (!state.batchPreview || state.saving) return;
+    state.saving=true;setRunning(state.running);batchError.textContent='';
+    try{
+      const response=await fetch('/api/decoders/spp/batch/export',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':app.user.csrf},
+        body:JSON.stringify({token:state.batchPreview.token,namespaceOverrides:batchNamespaceChoices()})});
+      if(!response.ok)throw new Error((await response.json()).error||'下载配置失败');
+      const url=URL.createObjectURL(await response.blob()),anchor=element('a');anchor.href=url;anchor.download='telemetry-decoder.json';
+      document.body.append(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(e){batchError.textContent=e.message;}
+    finally{state.saving=false;setRunning(state.running);}
   });
   batchApply.addEventListener('click', async () => {
     if (!state.batchPreview || state.saving) return;
     const preview = state.batchPreview; state.saving = true; setRunning(state.running); batchError.textContent = '';
-    try { await api('decoders/apply', { token: preview.token, revision: preview.revision }); await changed(); toast('已导入' + preview.rows.length + '个SPP包，请逐包关联参数表并启用'); }
+    try { await api('decoders/apply', { token: preview.token, revision: preview.revision, namespaceOverrides:batchNamespaceChoices() }); await changed(); toast('已导入' + preview.rows.length + '个SPP包，请逐包关联参数表并启用'); }
     catch (e) { batchError.textContent = e.message; } finally { state.saving = false; setRunning(state.running); }
   });
   const sppImport = element('section', 'spp-import');
@@ -440,7 +470,7 @@ window.DecoderUI = (() => {
     if (!state.configuration) return;
     clearSppImport(); sppDraft = null; sppFile.value = ''; sppSheet.value = '';
     const p = packet || newPacket(); state.editPacket = p; state.editRevision = state.revision; $('packet-dialog-title').textContent = packet ? '编辑SPP包 · ' + packet.Name : '新增SPP包'; $('packet-form-error').textContent = '';
-    for (const [key, id] of Object.entries(scalar)) $(id).value = key==='OuterSourceId'?(p[key]>=0?'0x'+p[key].toString(16).toUpperCase().padStart(4,'0'):p.MonitorRaw&&!p.Enabled?'/':''):p[key];
+    for (const [key, id] of Object.entries(scalar)) $(id).value = key==='OuterSourceId'?(p[key]>=0?'0x'+p[key].toString(16).toUpperCase().padStart(4,'0'):p.MonitorRaw&&!p.Enabled?'/':''):(p[key]??'');
     for (const [key, id] of Object.entries(boolean)) $(id).checked = !!p[key];
     $('pkt-enabled').checked=!!p.Enabled&&!!p.MappingConfirmed;packetEnableHint(!!p.Enabled!==!!p.MappingConfirmed?'当前包尚未同时启用并确认映射，勾选保存后会同时开启。':'');
     for (const key of ['Apid', 'ServiceType', 'ServiceSubtype', 'SourceAddress', 'DestinationAddress']) $(scalar[key]).value = '0x' + p[key].toString(16).toUpperCase();

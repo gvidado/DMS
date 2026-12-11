@@ -122,7 +122,9 @@ namespace TelemetryMonitor
         public bool MonitorRaw = false;
         public string SourceIP = "";
         public int OuterSourceId = -1;
-        public string TelemetryNamespace {get{return TelemetryReferences.NamespaceFor(OuterSourceId);}}
+        public string TelemetryNamespaceOverride = "";
+        public string TelemetryNamespace
+        {get{return OuterSourceId<0||String.IsNullOrEmpty(TelemetryNamespaceOverride)?TelemetryReferences.NamespaceFor(OuterSourceId):TelemetryNamespaceOverride;}}
         public string SppSourceFile = "";
         public string SppSourceSheet = "";
         public int Version = 0;
@@ -156,10 +158,17 @@ namespace TelemetryMonitor
             copy.Groups = Groups == null ? null : new List<string>(Groups);
             return copy;
         }
+        internal static string NormalizeNamespaceOverride(string value)
+        {
+            string result=(value??"").Trim().ToUpperInvariant();
+            if(result!=""&&result!="TME"&&result!="TMB")throw new ArgumentException("数据流分类请选择自动、TME或TMB");
+            return result;
+        }
         public void Validate(HashSet<string> groups)
         {
             ChecksumMode = SppChecksum.Mode; ChecksumStart = 0;
             if(OuterSourceId < -1 || OuterSourceId > 65535)throw new ArgumentException("外层数据源标识应为0x0000～0xFFFF；未设置为-1");
+            TelemetryNamespaceOverride=NormalizeNamespaceOverride(TelemetryNamespaceOverride);
             if(OuterSourceId<0&&!Enabled&&!MonitorRaw)MappingConfirmed=false;
             if(Enabled && OuterSourceId<0)throw new ArgumentException("遥测解码必须设置具体外层数据源；/仅用于不参与解码的原包监测");
             if(OuterSourceId>=0 && SppOffset!=-1 && SppOffset!=6)throw new ArgumentException("带六字节外层头的SPP起始偏移固定为6，可填写6或自动");
@@ -193,6 +202,7 @@ namespace TelemetryMonitor
         public string SourceType;
         public DecoderConfiguration BaseConfiguration;
         public TelemetryImportReview Review;
+        internal HashSet<string> SppPacketIds;
         public int EditRevision;
         public bool CanReplace = true;
         public List<string> ReviewErrors = new List<string>();
